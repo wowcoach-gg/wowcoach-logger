@@ -1,0 +1,29 @@
+name: Release
+
+# Push a tag like v1.0.1 to build the zip and attach it to a GitHub release.
+# Once the CurseForge project exists, add its id to the TOC
+# (## X-Curse-Project-ID) and the CF_API_KEY secret to this repo, and the
+# same run uploads to CurseForge too.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Install Lua 5.1
+        run: sudo apt-get update -q && sudo apt-get install -y -q lua5.1
+      - name: Tests must pass before a release
+        run: lua5.1 tests/logger_test.lua ./
+      - uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812 # v2.7.0
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,10 @@
+package-as: WowCoachLogger
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - tests
+  - CURSEFORGE.md
+  - README.md

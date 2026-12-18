@@ -1,0 +1,13 @@
+# Changelog
+
+## 1.0.0
+
+- Records a combat log in dungeons and raids, and stops after you leave.
+- Choose where: dungeons, raids, battlegrounds, arenas, scenarios, open world.
+- Choose how: automatically, ask me each time, or never.
+- Choose when it stops: after you leave (right away, or 1, 2 or 5 minutes later), or never.
+- Keeps recording while you're dead or running back from the graveyard.
+- A log you start with /combatlog is yours. Stop one and it stays off in that instance, through wipes and reloads, until you enter another.
+- Turns on Advanced Combat Logging before it starts a log, or just reminds you.
+- One chat line when a run ends: time inside, boss kills, wipes, deaths.
+- A small REC badge with the time recorded. Move, lock or hide it. `/wowcoach` for options.
