@@ -29,7 +29,7 @@ local function reset()
   world = {
     logging = false, advanced = "0", inCombat = false, dead = false,
     place = { "", "none", 0, "", 0, 0, false, 0 },
-    timers = {}, time = 0, starts = 0, chat = {}, popups = {}, frames = {}, cvarSets = 0,
+    timers = {}, time = 0, starts = 0, errors = {}, chat = {}, popups = {}, frames = {}, cvarSets = 0,
   }
   _G.WowCoachLoggerDB = nil
   _G.WowCoachLogger = nil
@@ -64,7 +64,11 @@ local function reset()
   _G.UnitIsDeadOrGhost = function() return world.dead end
   _G.GetTime = function() return world.time end
   _G.time = function() return 1000000 + world.time end
-  _G.C_Timer = { After = function(delay, fn) table.insert(world.timers, { at = world.time + delay, fn = fn }) end }
+  _G.C_Timer = {
+    After = function(delay, fn) table.insert(world.timers, { at = world.time + delay, fn = fn }) end,
+    NewTicker = function(every, fn) table.insert(world.timers, { at = world.time + every, every = every, fn = fn }) end,
+  }
+  _G.geterrorhandler = function() return function(err) table.insert(world.errors, err) end end
   _G.StaticPopupDialogs = {}
   _G.StaticPopup_Show = function(name, a, b, data) table.insert(world.popups, { name = name, arg = a, data = data }) end
   _G.StaticPopup_Hide = function() end
@@ -74,16 +78,23 @@ local function reset()
   _G.GameTooltip = nil
 end
 
+-- Moves the clock one second at a time, firing timers and tickers when due.
 local function advance(seconds)
-  world.time = world.time + seconds
-  local due = {}
-  for i = #world.timers, 1, -1 do
-    if world.timers[i].at <= world.time then
-      table.insert(due, 1, world.timers[i])
-      table.remove(world.timers, i)
+  local target = world.time + seconds
+  while world.time < target do
+    world.time = math.min(target, world.time + 1)
+    local due = {}
+    for i = #world.timers, 1, -1 do
+      if world.timers[i].at <= world.time then
+        table.insert(due, 1, world.timers[i])
+        table.remove(world.timers, i)
+      end
+    end
+    for _, t in ipairs(due) do
+      if t.every then table.insert(world.timers, { at = t.at + t.every, every = t.every, fn = t.fn }) end
+      t.fn()
     end
   end
-  for _, t in ipairs(due) do t.fn() end
 end
 
 -- Loads the addon fresh. keepLogging simulates /reload (the game keeps the
@@ -521,9 +532,79 @@ test("options page builds and its buttons change settings", function()
   WCL:OpenOptions()
 end)
 
+
+test("one unexpected error is reported once, not on every event", function()
+  local WCL = load()
+  world.expectError = true
+  _G.GetInstanceInfo = function() error("boom") end
+  WCL.fire("PLAYER_ENTERING_WORLD")
+  WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(countChat("something went wrong") == 1)
+  assert(chatHas("github.com/wowcoach-gg/wowcoach-logger/issues"))
+  assert(#world.errors == 1)
+end)
+
+test("a log left on outside for over an hour gets one reminder", function()
+  local WCL = load()
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD")
+  SlashCmdList.WOWCOACHLOGGER("start")
+  advance(3500)
+  assert(not chatHas("over an hour"))
+  advance(300)
+  assert(countChat("over an hour") == 1)
+  advance(3 * 3600)
+  assert(countChat("over an hour") == 1, "only once per log")
+end)
+
+test("no long-log reminder when the open world is a chosen place or the option is off", function()
+  local WCL = load({ world = true })
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(world.logging)
+  advance(2 * 3600)
+  assert(not chatHas("over an hour"))
+  local WCL2 = load({ longLogReminder = false })
+  leave(); WCL2.fire("PLAYER_ENTERING_WORLD")
+  SlashCmdList.WOWCOACHLOGGER("start")
+  advance(2 * 3600)
+  assert(not chatHas("over an hour"))
+end)
+
+test("stopWhen never: reminder after an hour outside", function()
+  local WCL = load({ stopWhen = "never" })
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  advance(3700)
+  assert(world.logging)
+  assert(countChat("over an hour") == 1)
+end)
+
+test("status explains the settings; help and unknown commands answer", function()
+  local WCL = load()
+  SlashCmdList.WOWCOACHLOGGER("status")
+  assert(chatHas("Records automatically in dungeons, raids, stops 2 minutes after you leave. Advanced Combat Logging is off."))
+  SlashCmdList.WOWCOACHLOGGER("help")
+  assert(chatHas("Key Bindings"))
+  SlashCmdList.WOWCOACHLOGGER("bogus")
+  assert(chatHas("unknown command"))
+end)
+
+test("the key binding starts and stops recording", function()
+  local WCL = load()
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(world.logging)
+  WowCoachLogger_Toggle()
+  assert(not world.logging)
+  WowCoachLogger_Toggle()
+  assert(world.logging)
+  assert(BINDING_NAME_WOWCOACHLOGGER_TOGGLE)
+end)
+
 local failed = 0
 for _, t in ipairs(tests) do
   local ok, err = pcall(t.fn)
+  if ok and world and not world.expectError then
+    if #world.errors > 0 then ok, err = false, "addon error: " .. tostring(world.errors[1]) end
+  end
   if ok then
     print("ok   " .. t.name)
   else

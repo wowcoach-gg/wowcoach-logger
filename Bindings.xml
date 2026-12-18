@@ -1,0 +1,5 @@
+<Bindings>
+  <Binding name="WOWCOACHLOGGER_TOGGLE" header="WOWCOACHLOGGER">
+    WowCoachLogger_Toggle()
+  </Binding>
+</Bindings>

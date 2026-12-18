@@ -6,7 +6,7 @@ What players see on CurseForge is in [CURSEFORGE.md](CURSEFORGE.md). Changes are
 
 ## What it does in the game
 
-It calls `LoggingCombat`, may set the `advancedCombatLogging` setting (players can turn that off), reads `GetInstanceInfo` and `UnitIsDeadOrGhost`, and counts `ENCOUNTER_END` and `PLAYER_DEAD` for the end-of-run recap. It never reads the log, has no network access and stores only its own settings in `WowCoachLoggerDB`.
+It calls `LoggingCombat`, may set the `advancedCombatLogging` setting (players can turn that off), reads `GetInstanceInfo` and `UnitIsDeadOrGhost`, and counts `ENCOUNTER_END` and `PLAYER_DEAD` for the end-of-run recap. `Bindings.xml` adds one key binding. It never reads the log, has no network access and stores only its own settings in `WowCoachLoggerDB`.
 
 ## Development
 

@@ -11,3 +11,6 @@
 - Turns on Advanced Combat Logging before it starts a log, or just reminds you.
 - One chat line when a run ends: time inside, boss kills, wipes, deaths.
 - A small REC badge with the time recorded. Move, lock or hide it. `/wowcoach` for options.
+- Tells you once when a log has run over an hour outside the places you chose.
+- A key binding to start and stop recording, and `/wowcoach status` and `/wowcoach help`.
+- If something goes wrong in a game version it doesn't expect, it says so once and tells you where to report it.

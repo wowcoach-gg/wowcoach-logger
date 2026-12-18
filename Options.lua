@@ -170,6 +170,7 @@ function ns.BuildOptions(WCL)
   heading("Messages and badge")
   checkbox("Chat messages when recording starts and stops", "chat", function() WCL:Notify() end)
   checkbox("A short recap when a run ends (time, boss kills, deaths)", "recap", function() WCL:Notify() end)
+  checkbox("Tell me when a log has run over an hour outside these places", "longLogReminder", function() WCL:Notify() end)
   checkbox("Show the recording badge on screen", "indicator", function() WCL:Notify() end)
   checkbox("Lock the badge (clicks pass through it)", "indicatorLocked", function() WCL:Notify() end)
 

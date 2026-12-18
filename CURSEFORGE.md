@@ -10,6 +10,7 @@
 - **It fixes the setting everyone forgets.** Advanced Combat Logging adds health and positions, and without it a log can't be fully analyzed. The addon turns it on before it starts a log, or just reminds you if you'd rather do it yourself.
 - **It tells you what you recorded.** When a run ends you get one chat line: the instance, how long you were inside, boss kills, wipes and deaths.
 - **You always know it's on.** A small badge shows REC and the time recorded so far. Move it, lock it (clicks pass through) or hide it.
+- **It warns you about runaway logs.** If a log you started has been running for over an hour outside dungeons and raids, it tells you once, so you don't end up with a huge file.
 - **Prefer to decide each time?** Switch to "ask me" and you get a yes or no when you zone in.
 
 ## Options
@@ -19,6 +20,8 @@ Type **/wowcoach**, open it from the AddOns menu, or find **WowCoach Logger** in
 - `/wowcoach status`: is it recording right now?
 - `/wowcoach start` and `/wowcoach stop`: record or stop right now.
 - `/wowcoach mode auto | ask | off`
+- `/wowcoach help`
+- Bind a key to start and stop recording under Key Bindings > AddOns.
 
 ## Then what?
 

@@ -28,6 +28,7 @@ WCL.DEFAULTS = {
   advanced = "enable",    -- enable | warn | ignore
   chat = true,
   recap = true,           -- one line at the end of a run: time, bosses, deaths
+  longLogReminder = true, -- say so when a log runs an hour outside the chosen places
   indicator = true,
   indicatorLocked = false,
   welcomed = false,
@@ -44,6 +45,8 @@ WCL.STOP_DELAYS = { 0, 60, 120, 300 }
 WCL.UPLOAD_HINTS = 3
 WCL.REMEMBER_SECONDS = 2 * 60 * 60   -- a "no" or a /combatlog off lasts this long
 WCL.MIN_RECAP_SECONDS = 60
+WCL.LONG_LOG_SECONDS = 60 * 60
+WCL.ISSUES_URL = "github.com/wowcoach-gg/wowcoach-logger/issues"
 
 -- Which setting covers which kind of place, by GetInstanceInfo's instanceType.
 WCL.CONTEXT_SETTING = {
@@ -127,6 +130,24 @@ local function say(message)
   sayAlways(message)
 end
 WCL.Say = say
+
+-- One unexpected error (a game API that differs in this client, say) is
+-- reported once, in chat and to the error handler, instead of on every event.
+function WCL:ReportError(err)
+  if self.errorReported then return end
+  self.errorReported = true
+  sayAlways("|cffff5252something went wrong|r, so automatic logging may not work. Use /combatlog for now, and please report it at " .. self.ISSUES_URL .. " : " .. tostring(err))
+  local handler = geterrorhandler and geterrorhandler()
+  if handler then pcall(handler, err) end
+end
+
+local function safe(fn)
+  return function(...)
+    local ok, err = pcall(fn, ...)
+    if not ok then WCL:ReportError(err) end
+  end
+end
+WCL.Safe = safe
 
 local function now() return GetTime and GetTime() or 0 end
 local function clock() return time and time() or now() end
@@ -516,6 +537,28 @@ function WCL:OnLoggingCombatCalled()
   self:Notify()
 end
 
+-- A log left running outside the chosen places (one the player started, or
+-- "keep going until I stop it") grows without limit. Say so once per log.
+function WCL:CheckLongLog()
+  if not self.db or not self:IsLogging() then
+    self.outsideSince, self.longLogReminded = nil, false
+    return
+  end
+  local instanceType = self:CurrentPlace()
+  if not self.db.longLogReminder or self.stopPending or instanceType ~= "none" or self:Wants(instanceType) then
+    self.outsideSince = nil
+    return
+  end
+  if not self.outsideSince then
+    self.outsideSince = now()
+    return
+  end
+  if not self.longLogReminded and now() - self.outsideSince >= self.LONG_LOG_SECONDS then
+    self.longLogReminded = true
+    sayAlways("your combat log has been on for over an hour outside dungeons and raids, so the file keeps growing. Type /wowcoach stop to turn it off.")
+  end
+end
+
 -- Status text, shared by the slash command, the badge and the options.
 function WCL:StatusText()
   if not self.supported then return "This game version can't turn on the combat log from an addon." end
@@ -594,12 +637,12 @@ function WCL:CreateIndicator()
 
   -- Elapsed time, refreshed once a second while recording.
   local since = 0
-  frame:SetScript("OnUpdate", function(_, elapsed)
+  frame:SetScript("OnUpdate", safe(function(_, elapsed)
     since = since + (elapsed or 0)
     if since < 1 then return end
     since = 0
     WCL:UpdateIndicatorText()
-  end)
+  end))
 
   self.indicator = frame
   self:PlaceIndicator()
@@ -673,6 +716,30 @@ function WCL:OpenOptions()
   end
 end
 
+local MODE_TEXT = { auto = "automatically", ask = "after asking you", off = "only when you start it" }
+
+function WCL:SettingsSummary()
+  local db, places = self.db, {}
+  for _, entry in ipairs({
+    { "dungeons", "dungeons" }, { "raids", "raids" }, { "battlegrounds", "battlegrounds" },
+    { "arenas", "arenas" }, { "scenarios", "scenarios" }, { "world", "the open world" },
+  }) do
+    if db[entry[1]] then table.insert(places, entry[2]) end
+  end
+  local where = #places > 0 and table.concat(places, ", ") or "nowhere"
+  local stop
+  if db.stopWhen == "never" then
+    stop = "keeps going until you stop it"
+  elseif db.stopDelay == 0 then
+    stop = "stops as soon as you leave"
+  else
+    local minutes = db.stopDelay / 60
+    stop = "stops " .. (minutes == 1 and "1 minute" or (minutes .. " minutes")) .. " after you leave"
+  end
+  local advanced = self:AdvancedIsOn() and "on" or "off"
+  return "Records " .. MODE_TEXT[db.mode] .. " in " .. where .. ", " .. stop .. ". Advanced Combat Logging is " .. advanced .. "."
+end
+
 function WCL:Slash(input)
   local command, rest = tostring(input or ""):match("^%s*(%S*)%s*(.-)%s*$")
   command = (command or ""):lower()
@@ -682,7 +749,9 @@ function WCL:Slash(input)
     self:OpenOptions()
   elseif command == "status" then
     sayAlways(self:StatusText())
-    if self.supported and not self:AdvancedIsOn() then sayAlways("Advanced Combat Logging is off.") end
+    if self.supported then sayAlways(self:SettingsSummary()) end
+  elseif command == "help" or command == "?" then
+    sayAlways("/wowcoach opens the options. /wowcoach status shows what it's doing. /wowcoach start and /wowcoach stop record or stop right now. /wowcoach mode auto, ask or off changes when it records. You can also bind a key to start and stop under Key Bindings > AddOns.")
   elseif not self.supported then
     sayAlways(self:StatusText())
   elseif command == "start" or command == "on" then
@@ -714,14 +783,19 @@ function WCL:Slash(input)
     sayAlways("automatic recording is now " .. rest .. ".")
     self:Evaluate()
   else
-    sayAlways("/wowcoach opens options. Also: status, start, stop, mode auto|ask|off.")
+    sayAlways("unknown command. Type /wowcoach help for the list.")
   end
 end
 
 -- Menu entry in the game's addon compartment (no library needed).
-function WowCoachLogger_OnCompartmentClick()
-  WCL:OpenOptions()
-end
+WowCoachLogger_OnCompartmentClick = safe(function() WCL:OpenOptions() end)
+
+-- Key binding (Bindings.xml): start or stop recording.
+BINDING_HEADER_WOWCOACHLOGGER = "WowCoach Logger"
+BINDING_NAME_WOWCOACHLOGGER_TOGGLE = "Start or stop recording"
+WowCoachLogger_Toggle = safe(function()
+  if WCL.db then WCL:Slash(WCL:IsLogging() and "stop" or "start") end
+end)
 
 -- Events ------------------------------------------------------------------------
 
@@ -745,6 +819,8 @@ function WCL:OnLoaded()
   end
   if not self.supported then
     sayAlways("this game version doesn't let addons turn on the combat log. Type /combatlog yourself.")
+  elseif C_Timer and C_Timer.NewTicker then
+    C_Timer.NewTicker(60, safe(function() self:CheckLongLog() end))
   end
 end
 
@@ -778,7 +854,7 @@ function WCL:OnEvent(event, arg1, ...)
   self:Evaluate()
 end
 
-events:SetScript("OnEvent", function(_, event, ...) WCL:OnEvent(event, ...) end)
+events:SetScript("OnEvent", safe(function(_, event, ...) WCL:OnEvent(event, ...) end))
 for _, event in ipairs({
   "ADDON_LOADED",
   "PLAYER_ENTERING_WORLD",
@@ -794,9 +870,9 @@ for _, event in ipairs({
 end
 
 if WCL.supported and hooksecurefunc then
-  pcall(hooksecurefunc, "LoggingCombat", function(on)
+  pcall(hooksecurefunc, "LoggingCombat", safe(function(on)
     if on ~= nil then WCL:OnLoggingCombatCalled() end
-  end)
+  end))
 end
 
 if StaticPopupDialogs then
@@ -804,11 +880,11 @@ if StaticPopupDialogs then
     text = "Record a combat log in %s for WowCoach?",
     button1 = YES or "Yes",
     button2 = NO or "No",
-    OnAccept = function(_, data) WCL:AnswerAsk(data, true) end,
-    OnCancel = function(_, data, reason)
+    OnAccept = safe(function(_, data) WCL:AnswerAsk(data, true) end),
+    OnCancel = safe(function(_, data, reason)
       if reason == "clicked" then WCL:AnswerAsk(data, false) end
-    end,
-    OnHide = function(self) WCL:AskHidden(self and self.data) end,
+    end),
+    OnHide = safe(function(self) WCL:AskHidden(self and self.data) end),
     timeout = 0,
     whileDead = true,
     hideOnEscape = true,
@@ -819,7 +895,7 @@ if StaticPopupDialogs then
     text = "WowCoach Logger is ready.\n\nIt turns your combat log on when you enter a dungeon or raid and off a couple of minutes after you leave. It also turns on Advanced Combat Logging, so the log has health and positions.\n\nType /wowcoach any time to change when it records.",
     button1 = "Sounds good",
     button3 = "Options",
-    OnAlt = function() WCL:OpenOptions() end,
+    OnAlt = safe(function() WCL:OpenOptions() end),
     timeout = 0,
     whileDead = true,
     hideOnEscape = true,
@@ -830,5 +906,7 @@ end
 SLASH_WOWCOACHLOGGER1 = "/wowcoach"
 SLASH_WOWCOACHLOGGER2 = "/wowcoachlog"
 if SlashCmdList then
-  SlashCmdList["WOWCOACHLOGGER"] = function(input) WCL:Slash(input) end
+  SlashCmdList["WOWCOACHLOGGER"] = safe(function(input)
+    if WCL.db then WCL:Slash(input) end
+  end)
 end
