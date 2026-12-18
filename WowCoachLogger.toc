@@ -8,6 +8,7 @@
 ## IconTexture: Interface\Icons\INV_Misc_Note_01
 ## AddonCompartmentFunc: WowCoachLogger_OnCompartmentClick
 ## X-Website: https://forever.wowcoach.gg
+## X-License: MIT
 
 Core.lua
 Options.lua

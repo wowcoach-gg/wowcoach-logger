@@ -17,3 +17,7 @@ It calls `LoggingCombat`, may set the `advancedCombatLogging` setting (players c
 ## Reporting a problem
 
 Open an issue with your game version, what you expected and what happened. `/wowcoach status` output helps.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
