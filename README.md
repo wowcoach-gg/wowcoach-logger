@@ -6,12 +6,12 @@ What players see on CurseForge is in [CURSEFORGE.md](CURSEFORGE.md). Changes are
 
 ## What it does in the game
 
-It calls `LoggingCombat`, may set the `advancedCombatLogging` setting (players can turn that off), reads `GetInstanceInfo` and `UnitIsDeadOrGhost`, and counts `ENCOUNTER_END` and `PLAYER_DEAD` for the end-of-run recap. `Bindings.xml` adds one key binding. It never reads the log, has no network access and stores only its own settings in `WowCoachLoggerDB`.
+It calls `LoggingCombat`, may set the `advancedCombatLogging` setting (players can turn that off), reads `GetInstanceInfo` and `UnitIsDeadOrGhost`, and counts `ENCOUNTER_END` and `PLAYER_DEAD` for the end-of-run recap. `Bindings.xml` adds one key binding. It never reads the log, has no network access, and stores only its own settings (`WowCoachLoggerDB`) and per-character state (`WowCoachLoggerCharDB`).
 
 ## Development
 
-- Tests: `lua5.1 tests/logger_test.lua ./` runs the logic against a fake WoW API. CI runs them on every push.
-- Release: bump `## Version:` in the TOC, add a CHANGELOG entry, then push a tag such as `v1.0.1`. The release workflow runs the tests and builds the zip with the [BigWigs packager](https://github.com/BigWigsMods/packager).
+- Tests: `lua5.1 tests/logger_test.lua ./` runs the logic against a fake WoW API. CI runs them on pushes to main and on pull requests.
+- Release: add a CHANGELOG entry, then push a tag such as `v1.0.1` on main. The packager writes the tag into the TOC (`@project-version@`). The release workflow runs the tests and builds the zip with the [BigWigs packager](https://github.com/BigWigsMods/packager).
 - Each game patch: check `## Interface:` against `/dump select(4, GetBuildInfo())` in game.
 
 ## Reporting a problem

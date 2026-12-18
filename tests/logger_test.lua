@@ -70,7 +70,12 @@ local function reset()
   }
   _G.geterrorhandler = function() return function(err) table.insert(world.errors, err) end end
   _G.StaticPopupDialogs = {}
-  _G.StaticPopup_Show = function(name, a, b, data) table.insert(world.popups, { name = name, arg = a, data = data }) end
+  -- The real function returns the dialog frame, or nil when it can't show one.
+  _G.StaticPopup_Show = function(name, a, b, data)
+    if world.popupsFull then return nil end
+    table.insert(world.popups, { name = name, arg = a, data = data })
+    return {}
+  end
   _G.StaticPopup_Hide = function() end
   _G.SlashCmdList = {}
   _G.Settings = nil
@@ -99,7 +104,7 @@ end
 
 -- Loads the addon fresh. keepLogging simulates /reload (the game keeps the
 -- log running and the saved variables).
-local function load(saved, setup, keepLogging)
+local function load(saved, setup, keepLogging, charSaved)
   local logging = world and world.logging
   local t = world and world.time or 0
   reset()
@@ -109,6 +114,7 @@ local function load(saved, setup, keepLogging)
   end
   if setup then setup() end
   _G.WowCoachLoggerDB = saved
+  _G.WowCoachLoggerCharDB = charSaved
   local ns = {}
   for _, file in ipairs({ "Core.lua", "Options.lua" }) do
     local chunk = assert(loadfile(ADDON_DIR .. file))
@@ -154,7 +160,7 @@ test("starts in a dungeon and turns on advanced logging first", function()
   assert(world.logging, "logging should be on")
   assert(world.advanced == "1", "advanced should be on")
   assert(world.advancedWhenStarted == "1", "advanced set before the log opened")
-  assert(WCL.db.state.startedByUs)
+  assert(WCL.state.startedByUs)
   assert(chatHas("recording a combat log for The Deadmines"))
 end)
 
@@ -180,7 +186,7 @@ test("stops after the delay once the player leaves, with a one-line recap", func
   assert(world.logging, "still on before 120 s")
   advance(1)
   assert(not world.logging, "off after 120 s")
-  assert(chatHas("you left, so recording stopped. The Deadmines, 30 min, 1 boss kill, 1 wipe, 1 death. Upload"), "recap")
+  assert(chatHas("you left, so recording stopped. The Deadmines, 30 min, 1 boss kill, 1 wipe, you died once. Upload"), "recap")
 end)
 
 test("the upload hint shows on the first three runs only", function()
@@ -191,7 +197,7 @@ test("the upload hint shows on the first three runs only", function()
     leave(); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(120)
   end
   assert(countChat("Upload the log") == 3, "hint count " .. countChat("Upload the log"))
-  assert(countChat("The Deadmines, 10 min, no deaths") == 4)
+  assert(countChat("The Deadmines, 10 min, you didn't die") == 4)
 end)
 
 test("a run under a minute gets no recap", function()
@@ -212,7 +218,7 @@ test("coming back during the wait keeps one log", function()
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
   advance(600)
   assert(world.logging, "should still be logging")
-  assert(WCL.db.state.run.leftAt == nil, "leave time cleared on return")
+  assert(WCL.state.run.leftAt == nil, "leave time cleared on return")
 end)
 
 test("dungeon A straight into dungeon B: two recaps, two runs", function()
@@ -221,9 +227,9 @@ test("dungeon A straight into dungeon B: two recaps, two runs", function()
   WCL.fire("ENCOUNTER_END", 1, "Boss", 1, 5, 1)
   advance(600)
   enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
-  assert(chatHas("run finished. The Deadmines, 10 min, 1 boss kill, no deaths"))
-  assert(WCL.db.state.run.place == "Shadowfang Keep")
-  assert(WCL.db.state.run.kills == 0)
+  assert(chatHas("run finished. The Deadmines, 10 min, 1 boss kill, you didn't die"))
+  assert(WCL.state.run.place == "Shadowfang Keep")
+  assert(WCL.state.run.kills == 0)
   assert(world.logging)
 end)
 
@@ -260,7 +266,7 @@ test("a log the player turned on is never stopped for them", function()
   leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
   advance(600)
   assert(world.logging, "their log stays on")
-  assert(not WCL.db.state.startedByUs)
+  assert(not WCL.state.startedByUs)
 end)
 
 test("the player's own log with advanced off only gets a reminder", function()
@@ -283,22 +289,44 @@ test("/combatlog off inside holds through a corpse run, difficulty change and re
   assert(not world.logging, "corpse run")
   world.place[3] = 2; WCL.fire("PLAYER_DIFFICULTY_CHANGED")
   assert(not world.logging, "difficulty change")
-  local saved = WCL.db
-  local WCL2 = load(saved, function() end, true)
+  local WCL2 = load(WCL.db, nil, true, WCL.state)
   enter("party", "The Deadmines", 36); WCL2.fire("PLAYER_ENTERING_WORLD")
   assert(not world.logging, "reload")
   enter("party", "Shadowfang Keep", 33); WCL2.fire("PLAYER_ENTERING_WORLD")
   assert(world.logging, "on again in the next dungeon")
 end)
 
-test("a remembered no expires after two hours", function()
+test("a remembered no never runs out while the player is still inside", function()
   local WCL = load({ mode = "ask" })
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
   local ask = popups("WOWCOACH_LOGGER_ASK")[1]
   StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnCancel(nil, ask.data, "clicked")
-  advance(3 * 3600)
+  for _ = 1, 6 do advance(1800); WCL.fire("PLAYER_DEAD"); WCL.fire("PLAYER_ALIVE") end
+  assert(#popups("WOWCOACH_LOGGER_ASK") == 1, "not asked again after 3 hours inside")
+  assert(not world.logging)
+end)
+
+test("a fresh run of the same dungeon records again", function()
+  local WCL = load()
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  SlashCmdList.WOWCOACHLOGGER("stop")
+  leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  advance(11 * 60); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(world.logging, "recording the new run")
+end)
+
+test("back in the same dungeon soon after a stop: not recorded, and told why once", function()
+  local WCL = load()
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  SlashCmdList.WOWCOACHLOGGER("stop")
+  assert(chatHas("it stays off in The Deadmines until you type /wowcoach start"))
+  leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  advance(120)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
   WCL.fire("ZONE_CHANGED_NEW_AREA")
-  assert(#popups("WOWCOACH_LOGGER_ASK") == 2, "asked again later")
+  assert(not world.logging)
+  assert(countChat("because you stopped it here earlier") == 1)
 end)
 
 test("ask mode asks once and remembers no for this visit", function()
@@ -318,15 +346,29 @@ test("ask mode asks once and remembers no for this visit", function()
   assert(#popups("WOWCOACH_LOGGER_ASK") == 1, "not asked again after a corpse run")
 end)
 
-test("ask popup replaced by another popup is asked again", function()
+test("Escape on the ask popup means not now: not asked again this visit", function()
   local WCL = load({ mode = "ask" })
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
   local ask = popups("WOWCOACH_LOGGER_ASK")[1]
-  StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnCancel(nil, ask.data, "override")
-  StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnHide({ data = ask.data })
+  assert(StaticPopupDialogs.WOWCOACH_LOGGER_ASK.noCancelOnEscape)
+  StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnHide({}, ask.data)   -- Escape only hides it
   assert(WCL.askingKey == nil)
+  assert(chatHas("not recording for now"))
   WCL.fire("ZONE_CHANGED_NEW_AREA")
-  assert(#popups("WOWCOACH_LOGGER_ASK") == 2)
+  assert(#popups("WOWCOACH_LOGGER_ASK") == 1)
+  assert(WCL.state.declined == nil, "not stored as a no")
+  enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(#popups("WOWCOACH_LOGGER_ASK") == 2, "asked in the next instance")
+end)
+
+test("a popup that can't show leaves nothing stuck", function()
+  local WCL = load({ mode = "ask" })
+  world.popupsFull = true
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(WCL.askingKey == nil)
+  world.popupsFull = false
+  WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(#popups("WOWCOACH_LOGGER_ASK") == 1)
 end)
 
 test("ask mode yes starts logging", function()
@@ -438,11 +480,12 @@ test("bad saved values fall back to defaults", function()
   assert(WCL.db.mode == "auto")
   assert(WCL.db.stopDelay == 120)
   assert(WCL.db.dungeons == true)
-  assert(type(WCL.db.state) == "table")
+  assert(type(WCL.state) == "table")
   assert(WCL.db.indicatorPoint == nil)
   assert(WCL.db.hintsShown == 0)
-  local WCL2 = load({ state = { run = { key = 5 }, declined = { key = "x" }, manualOff = "y" } })
-  assert(WCL2.db.state.run == nil and WCL2.db.state.declined == nil and WCL2.db.state.manualOff == nil)
+  local WCL2 = load({ state = { run = 1 } }, nil, false, { run = { key = 5 }, declined = { key = "x" }, manualOff = "y", outsideAliveAt = "z" })
+  assert(WCL2.state.run == nil and WCL2.state.declined == nil and WCL2.state.manualOff == nil and WCL2.state.outsideAliveAt == nil)
+  assert(WCL2.db.state == nil, "no per-visit state in the account-wide table")
 end)
 
 test("chat off silences start and stop messages but not warnings", function()
@@ -458,7 +501,7 @@ test("slash start outside a chosen place is the player's log", function()
   SlashCmdList.WOWCOACHLOGGER("start")
   assert(world.logging)
   assert(chatHas("recording a combat log."), "no zone name in the open world")
-  assert(not WCL.db.state.startedByUs)
+  assert(not WCL.state.startedByUs)
   advance(3600); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(3600)
   assert(world.logging)
   SlashCmdList.WOWCOACHLOGGER("start")
@@ -500,9 +543,9 @@ end)
 test("reload inside keeps ownership so it still stops on leaving", function()
   local WCL = load()
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  local WCL2 = load(WCL.db, nil, true)
+  local WCL2 = load(WCL.db, nil, true, WCL.state)
   enter("party", "The Deadmines", 36); WCL2.fire("PLAYER_ENTERING_WORLD")
-  assert(WCL2.db.state.run, "run kept through reload")
+  assert(WCL2.state.run, "run kept through reload")
   leave(); WCL2.fire("ZONE_CHANGED_NEW_AREA"); advance(120)
   assert(not world.logging)
 end)
@@ -597,6 +640,109 @@ test("the key binding starts and stops recording", function()
   WowCoachLogger_Toggle()
   assert(world.logging)
   assert(BINDING_NAME_WOWCOACHLOGGER_TOGGLE)
+end)
+
+test("another addon re-calling LoggingCombat(true) doesn't take our log away", function()
+  local WCL = load()
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  LoggingCombat(true)
+  assert(WCL.state.startedByUs, "still ours")
+  leave(); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(120)
+  assert(not world.logging)
+end)
+
+test("a redundant LoggingCombat(false) while off doesn't block the place", function()
+  local WCL = load()
+  enter("party", "The Deadmines", 36)
+  LoggingCombat(false)
+  WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(world.logging)
+end)
+
+test("a log turned off behind the hook's back counts as the player's choice", function()
+  local WCL = load()
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  world.logging = false               -- e.g. a namespaced API the hook didn't see
+  WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(not world.logging, "not restarted")
+  assert(chatHas("turned off by you or another addon"))
+end)
+
+test("remembered answers belong to one character", function()
+  local WCL = load()
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  SlashCmdList.WOWCOACHLOGGER("stop")
+  local alt = load(WCL.db, nil, false, nil)   -- another character, same account settings
+  enter("party", "The Deadmines", 36); alt.fire("PLAYER_ENTERING_WORLD")
+  assert(world.logging)
+end)
+
+test("open world ticked: a dungeon entered from it gets its own run and recap", function()
+  local WCL = load({ world = true })
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(world.logging)
+  advance(300)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(WCL.state.run and WCL.state.run.place == "The Deadmines")
+  advance(1200)
+  leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(world.logging, "the open world keeps recording")
+  assert(chatHas("run finished. The Deadmines, 20 min"))
+end)
+
+test("dungeon A, out, into dungeon B during the wait: A's recap excludes time outside", function()
+  local WCL = load()
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(600)
+  leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  advance(90)
+  enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(chatHas("run finished. The Deadmines, 10 min"))
+end)
+
+test("chat messages off still prints the recap when the recap is on", function()
+  local WCL = load({ chat = false })
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(600)
+  leave(); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(120)
+  assert(chatHas("run recorded. The Deadmines, 10 min, you didn't die."))
+  assert(not chatHas("Upload"))
+end)
+
+test("the player's own log shows elapsed time on the badge", function()
+  local WCL = load()
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD")
+  LoggingCombat(true)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(65)
+  WCL:UpdateIndicator()
+  assert(WCL.indicator.text:GetText() == "WowCoach: REC 1:05", tostring(WCL.indicator.text:GetText()))
+end)
+
+test("status in mode off reads right", function()
+  load({ mode = "off" })
+  SlashCmdList.WOWCOACHLOGGER("status")
+  assert(chatHas("Automatic recording is off, so it records only when you start it."))
+end)
+
+test("a second look after the loading screen catches late instance info", function()
+  local WCL = load()
+  leave()
+  WCL.fire("PLAYER_ENTERING_WORLD")       -- info not ready yet: still says open world
+  enter("party", "The Deadmines", 36)
+  advance(2)
+  assert(world.logging)
+end)
+
+test("welcome counts as shown only once it really showed", function()
+  local WCL = load()
+  world.popupsFull = true
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(5)
+  assert(not WCL.db.welcomed)
+  world.popupsFull = false
+  WCL.fire("PLAYER_ENTERING_WORLD"); advance(5)
+  assert(WCL.db.welcomed)
+  assert(#popups("WOWCOACH_LOGGER_WELCOME") == 1)
 end)
 
 local failed = 0

@@ -5,23 +5,24 @@
 ## Why this one
 
 - **It records only where you want.** Dungeons and raids out of the box. Battlegrounds, arenas, scenarios or the open world with one click.
-- **It doesn't split or lose your run.** Dying, a corpse run or stepping outside for a couple of minutes keeps the same log going.
-- **It respects your choices.** A log you start yourself is yours: the addon never stops it. Stop a log with /combatlog and it stays off in that instance, even after a wipe or a reload, until you enter a different one.
-- **It fixes the setting everyone forgets.** Advanced Combat Logging adds health and positions, and without it a log can't be fully analyzed. The addon turns it on before it starts a log, or just reminds you if you'd rather do it yourself.
-- **It tells you what you recorded.** When a run ends you get one chat line: the instance, how long you were inside, boss kills, wipes and deaths.
-- **You always know it's on.** A small badge shows REC and the time recorded so far. Move it, lock it (clicks pass through) or hide it.
-- **It warns you about runaway logs.** If a log you started has been running for over an hour outside dungeons and raids, it tells you once, so you don't end up with a huge file.
-- **Prefer to decide each time?** Switch to "ask me" and you get a yes or no when you zone in.
+- **It keeps your run in one log.** Dying, a corpse run, or stepping outside for a couple of minutes doesn't stop the log.
+- **It respects your choices.** A log you start with /combatlog is yours: the addon never stops it. If you stop a log, it stays off in that instance through wipes and reloads, and the addon tells you so when you come back. A fresh run later records as normal.
+- **It fixes the setting everyone forgets.** Advanced Combat Logging adds health and positions, and without it a log can't be fully analyzed. The addon turns it on before it starts a log, or just reminds you if you'd rather do it yourself. (If it has to turn the setting on after a fight already started, it restarts the log once so the new one has full detail.)
+- **It tells you what you recorded.** When a run ends you get one chat line: the instance, how long you were inside, boss kills, wipes and how many times you died.
+- **You always know it's on.** A small badge shows REC and how long the log has been running. Move it, lock it (clicks pass through), or hide it.
+- **It warns you about runaway logs.** If a log has been running for over an hour outside the places you chose, it tells you once, so you don't end up with a huge file.
+- **Prefer to decide each time?** Switch to "ask me" and you get a yes or no when you zone in. Escape means "not now".
+- **Your alts have their own memory.** Stopping a log on one character never blocks recording on another.
 
 ## Options
 
-Type **/wowcoach**, open it from the AddOns menu, or find **WowCoach Logger** in the game's AddOns settings.
+Type **/wowcoach**, or find **WowCoach Logger** in the game's AddOns settings (and in the AddOns menu on clients that have one).
 
-- `/wowcoach status`: is it recording right now?
+- `/wowcoach status`: what it's doing and how it's set up.
 - `/wowcoach start` and `/wowcoach stop`: record or stop right now.
 - `/wowcoach mode auto | ask | off`
 - `/wowcoach help`
-- Bind a key to start and stop recording under Key Bindings > AddOns.
+- Bind a key to start and stop recording in the game's Key Bindings, under AddOns.
 
 ## Then what?
 
@@ -29,4 +30,4 @@ Your log is in the game's `Logs` folder. Upload it at **forever.wowcoach.gg** fo
 
 ## Safe and light
 
-The addon turns the game's combat log on and off, and can turn on the Advanced Combat Logging setting (you can switch that off in its options). It counts boss kills, wipes and your deaths for the recap, and that's all it watches. It doesn't read your log, sends nothing anywhere and doesn't touch your other addons.
+The addon turns the game's combat log on and off, and can turn on the Advanced Combat Logging setting (you can switch that off in its options). To decide when, it watches which zone you're in, when you die and come back, when combat ends, and boss kills and wipes for the recap. It doesn't read your log, sends nothing anywhere, and doesn't touch your other addons.

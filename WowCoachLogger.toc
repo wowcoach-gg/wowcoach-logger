@@ -2,9 +2,10 @@
 ## Title: WowCoach Logger
 ## Notes: Turns your combat log on in dungeons and raids and off after you leave, so every run can be coached.
 ## Author: WowCoach, LLC
-## Version: 1.0.0
+## Version: @project-version@
 ## Category: Combat
 ## SavedVariables: WowCoachLoggerDB
+## SavedVariablesPerCharacter: WowCoachLoggerCharDB
 ## IconTexture: Interface\Icons\INV_Misc_Note_01
 ## AddonCompartmentFunc: WowCoachLogger_OnCompartmentClick
 ## X-Website: https://forever.wowcoach.gg

@@ -14,7 +14,10 @@ function ns.BuildOptions(WCL)
   if not CreateFrame then return end
   local outer = CreateFrame("Frame", "WowCoachLoggerOptions")
   outer.name = "WowCoach Logger"
-  WCL.optionsPanel = outer
+  -- Some Settings builds call these on every panel; they must exist.
+  outer.OnCommit = function() end
+  outer.OnDefault = function() end
+  outer.OnRefresh = function() end
 
   -- Everything sits in a scroll frame: the page is taller than the window.
   local scroll = CreateFrame("ScrollFrame", "WowCoachLoggerOptionsScroll", outer, "UIPanelScrollFrameTemplate")
@@ -50,6 +53,7 @@ function ns.BuildOptions(WCL)
     local fs = label(button, text)
     fs:SetPoint("LEFT", button, "RIGHT", 6, 0)
     button:SetHitRectInsets(0, -360, 0, 0)
+    button.label = fs
     return fs
   end
 
@@ -150,7 +154,9 @@ function ns.BuildOptions(WCL)
   local delayButtons = radios("stopDelay", delayOptions, function(seconds) WCL:SetStopDelay(seconds) end, 58)
   onRefresh(function()
     for _, button in ipairs(delayButtons) do
-      if button.SetEnabled then button:SetEnabled(WCL.db.stopWhen == "leave") end
+      local enabled = WCL.db.stopWhen == "leave"
+      if button.SetEnabled then button:SetEnabled(enabled) end
+      if enabled then button.label:SetTextColor(1, 1, 1) else button.label:SetTextColor(0.5, 0.5, 0.5) end
     end
   end)
   note("A wait keeps one log when you step out for a moment and come back.")
@@ -169,8 +175,8 @@ function ns.BuildOptions(WCL)
   -- Messages ---------------------------------------------------------------------
   heading("Messages and badge")
   checkbox("Chat messages when recording starts and stops", "chat", function() WCL:Notify() end)
-  checkbox("A short recap when a run ends (time, boss kills, deaths)", "recap", function() WCL:Notify() end)
-  checkbox("Tell me when a log has run over an hour outside these places", "longLogReminder", function() WCL:Notify() end)
+  checkbox("A one-line recap when a run ends (time, boss kills, your deaths), even with chat messages off", "recap", function() WCL:Notify() end)
+  checkbox("Tell me when a log has run over an hour outside the places I chose", "longLogReminder", function() WCL:Notify() end)
   checkbox("Show the recording badge on screen", "indicator", function() WCL:Notify() end)
   checkbox("Lock the badge (clicks pass through it)", "indicatorLocked", function() WCL:Notify() end)
 
@@ -197,5 +203,6 @@ function ns.BuildOptions(WCL)
     WCL.optionsCategory = category
   elseif InterfaceOptions_AddCategory then
     InterfaceOptions_AddCategory(outer)
+    WCL.optionsPanel = outer   -- only once it's registered, so /wowcoach can open it
   end
 end

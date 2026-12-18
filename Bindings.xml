@@ -1,5 +1,5 @@
 <Bindings>
-  <Binding name="WOWCOACHLOGGER_TOGGLE" header="WOWCOACHLOGGER">
+  <Binding name="WOWCOACHLOGGER_TOGGLE" header="WOWCOACHLOGGER" category="ADDONS">
     WowCoachLogger_Toggle()
   </Binding>
 </Bindings>
