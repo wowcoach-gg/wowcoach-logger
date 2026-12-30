@@ -2611,6 +2611,20 @@ test("roles, chat and names after the fifth review", function()
     send(); advance(2); assert(UI.sending); UI:Change(function(doc) P.Edit.Set(doc.jobs[1], 5, "Now") end)
     fire("GROUP_LEFT", 1); fire("GROUP_ROSTER_UPDATE"); UI.names = { J1 = "Test Player" }; send(); advance(60); assert(not UI.sending)
     assert(WowCoachPlanDB.last["1"].J1 == "Test Player"); UI:Undo(); assert(WowCoachPlanDB.last["1"].J1 == "Test Player")
+    -- The same with a moment added instead of a word: no job changed its seat.
+    world.rank = { 2, 1, 0 }; fire("GROUP_ROSTER_UPDATE")
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Soak,,", many()); WowCoachPlanDB.last["1"] = { J1 = "Lea Der" }; UI.names = { J1 = "Test Player" }
+    send(); advance(2); UI:Change(function(doc) P.Edit.AddMoment(doc, 6) end)
+    fire("GROUP_LEFT", 1); fire("GROUP_ROSTER_UPDATE"); UI.names = { J1 = "Test Player" }; send(); advance(60); assert(not UI.sending)
+    UI:Undo(); assert(WowCoachPlanDB.last["1"].J1 == "Test Player")
+    -- Two jobs put on one seat, sent, undone: the other person has theirs again.
+    open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,Kick,,;1,R2,0,Soak,,", many()); UI:Pick("R1", "Rai Der"); UI:Pick("R2", "Lea Der")
+    UI:Change(function(doc) P.Edit.SetSeat(doc, 2, "R1") end); send(); advance(60); assert(not UI.sending); UI:Undo()
+    assert(UI:Open(UI.plan.text)); assert(UI.names.R2 == "Lea Der", tostring(UI.names.R2))
+    -- Another plan pasted over it, with other jobs on the same seats, and undone.
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,"); UI:Pick("J1", "Lea Der")
+    assert(UI:Open(planText(ns, "WC1~1~1~Test Boss~0.2.0.3~Boss,0,0,E;All,0,8,THMR~~Wave,,,~1,-,0,Soak,,")))
+    assert(WowCoachPlanDB.last["1"].J1 ~= "Lea Der"); UI:Undo(); assert(WowCoachPlanDB.last["1"].J1 == "Lea Der")
     -- A job deleted during the send, brought back after it: arrived, then failed.
     for _, arrives in ipairs({ true, false }) do
       world.rank = { 2, 1, 0 }; fire("GROUP_ROSTER_UPDATE")
