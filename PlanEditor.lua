@@ -47,6 +47,7 @@ local function moved(names, where, given)
     end
     if at then out[at] = name end
   end
+  if given then out[given[2]] = (names or {})[given[1]] end   -- whoever had that seat before has no job there now
   return out
 end
 
@@ -136,7 +137,14 @@ function UI:Undo()
   last(plan, was.last or {})
   local saved = WowCoachPlanDB.plans[tostring(plan.encounter)]
   if was.base and saved then saved.base = was.base end   -- another plan was pasted over this one
+  self:Reframe()
   self:Use(plan, was.names or was.last)
+end
+
+-- Another plan in the editor: the map fits itself to it again, then stays.
+function UI:Reframe()
+  local map = self.main and self.main.map
+  if map and map.hold then map.hold, map.x1, map.y1, map.scale = true, false, false, false end
 end
 
 function UI:StartOver()
@@ -146,6 +154,7 @@ function UI:StartOver()
   if not plan or plan.text == self.plan.text then return self:Status("This is the plan as you pasted it.") end
   self:Before(nil, true)
   last(plan, self.Carry(self.plan, plan, last(plan)))
+  self:Reframe()
   self:Use(plan, self.Carry(self.plan, plan, self.names))
   self:Status("Back to the plan as you pasted it. Undo brings your changes back.")
 end
@@ -538,7 +547,8 @@ function UI:Shift(by)
   local at = row()
   if at + by < 1 or at + by > #self.plan.moments then return end
   self.view = self.view + by
-  self:Change(function(doc) Edit.MoveMoment(doc, at, by) end)
+  -- Two moments that are the same: only the view goes on.
+  if not self:Change(function(doc) Edit.MoveMoment(doc, at, by) end) then self:Refresh() end
 end
 
 function UI:DrawEditor()

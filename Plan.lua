@@ -478,6 +478,8 @@ function Plan.PlaceOf(plan, seat, role, known)
     local other = known and role and role ~= seat:sub(1, 1) and Plan.Fits(plan, seat, role)
     if spot and not (other and spot == plan.home[seat:sub(1, 1)]) then return spot end
   end
+  -- An open job their own role can't do: they do it as somebody who can.
+  if seat and known and role and Plan.IsOpen(seat) and not Plan.Fits(plan, seat, role) then role = Plan.RoleFor(plan, seat) or role end
   if known and role then return plan.home[role] end
   if plan.home.H == plan.home.M and plan.home.M == plan.home.R then return plan.home.H end
 end
@@ -547,7 +549,7 @@ function Plan.ChatLines(plan, names, show)
   show = show or function(name) return name end
   local out = { (cut("WowCoach plan: " .. plan.boss, Plan.CHAT_SIZE)) }
   for _, moment in ipairs(plan.moments) do
-    local head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 60) .. ")" or "") .. ": "
+    local head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 100) .. ")" or "") .. ": "
     local line, empty = head, true
     local function add(part)
       while part ~= "" do
@@ -569,8 +571,10 @@ function Plan.ChatLines(plan, names, show)
     for _, job in ipairs(plan.jobs) do
       if job.moment == moment then
         -- One person stands in one place, also with two jobs.
-        local at = job.at and Plan.PlaceAt(plan, job.seat, nil, false, moment)
-        local hint = job.hint .. (at and (job.hint ~= "" and ", " or "") .. Plan.Away(plan, at) or "")
+        local at, hint = job.at and Plan.PlaceAt(plan, job.seat, nil, false, moment), job.hint
+        local spot = not at and job.spot
+        if spot and spot ~= plan.home[job.seat:sub(1, 1)] and spot.label ~= "" and job.hint ~= spot.label then hint = (hint ~= "" and hint .. ", " or "") .. spot.label end
+        hint = hint .. (at and (hint ~= "" and ", " or "") .. Plan.Away(plan, at) or "")
         local who = names[job.seat] and show(names[job.seat]) or Plan.IsOpen(job.seat) and "nobody yet" or Plan.SeatName(job.seat)
         add(job.label .. " = " .. who .. (hint ~= "" and " (" .. hint .. ")" or ""))
       end
@@ -590,9 +594,10 @@ end
 local Edit = {}
 Plan.Edit = Edit
 
+local settle
 function Edit.Open(text)
   local f = split(text, "~")
-  return { head = { f[1], f[2], f[3], f[4] }, counts = split(f[5], "."), spots = rows(f[6]), floor = f[7], moments = rows(f[8]), jobs = rows(f[9]),
+  return settle { head = { f[1], f[2], f[3], f[4] }, counts = split(f[5], "."), spots = rows(f[6]), floor = f[7], moments = rows(f[8]), jobs = rows(f[9]),
     marks = Plan.Read(text).marks, kept = nil }
 end
 
@@ -639,6 +644,19 @@ local function root(doc, i)
     i = same
   end
   return i
+end
+
+-- One person stands in one place at a time, as Plan.Read says.
+function settle(doc)
+  local places = {}
+  for i, cells in ipairs(doc.jobs) do
+    if (cells[10] or "") ~= "" then
+      local key = cells[1] .. ":" .. (cells[2] ~= "-" and cells[2] or root(doc, i))
+      places[key] = places[key] or cells[10]
+      cells[10] = places[key]
+    end
+  end
+  return doc
 end
 
 local function link(cells, to) put(cells, 9, (cells[9] or ""):match("^%a*") .. (to or "")) end
@@ -785,11 +803,14 @@ end
 function Edit.AddGroup(doc) doc.spots[#doc.spots + 1] = { "New group", "0", "14", "" } end
 
 -- A role stands with one group.
+local apart = {}   -- jobs with a group of their own that was their role's for a while
 function Edit.SetRole(doc, row, role)
   -- Jobs that stood with the role's old group go along.
   for i, cells in ipairs(doc.jobs) do
     local old = doc.spots[tonumber(cells[3]) or 0]
-    if old and (doc.jobs[root(doc, i)][2] or ""):sub(1, 1) == role and not (old[4] or ""):find("[EF]") and (old[4] or ""):find(role, 1, true) then put(cells, 3, "0") end
+    local key = table.concat({ doc.head[3] or "", cells[1], cells[2], cells[4], cells[5] or "" }, "|")
+    if old == doc.spots[row] and old and not (old[4] or ""):find(role, 1, true) then apart[key] = true end
+    if old and not apart[key] and (doc.jobs[root(doc, i)][2] or ""):sub(1, 1) == role and not (old[4] or ""):find("[EF]") and (old[4] or ""):find(role, 1, true) then put(cells, 3, "0") end
   end
   for i, cells in ipairs(doc.spots) do
     if cells[4] ~= "E" and cells[4] ~= "F" then

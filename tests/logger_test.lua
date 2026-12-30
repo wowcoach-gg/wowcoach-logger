@@ -1891,6 +1891,36 @@ test("what others did is settled by the game's first answer, where it happened",
   WCL.fire("PLAYER_ENTERING_WORLD", false, true); advance(30); assert(not world.logging)
 end)
 
+test("others and our own log: reloads, repeated stops, changed settings", function()
+  local function four() advance(20); for i = 1, 4 do world.calls[i] = world.time end end
+  -- Stopped by hand, started by another addon, then a reload before we know.
+  local WCL = deadmines(); four(); from(CHAT, off); world.calls = {}; from(VIGIL, on); assert(WCL.outside)
+  WCL = load(_G.WowCoachDB, function() enter("party", "The Deadmines", 36) end, true, _G.WowCoachCharDB)
+  WCL.fire("PLAYER_ENTERING_WORLD", false, true); leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(300); assert(world.logging, "theirs")
+  -- The same without a reload: we know whose it is.
+  WCL = deadmines(); four(); from(CHAT, off); world.calls = {}; from(VIGIL, on); advance(20); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(world.logging and WCL.state.externalBy and not WCL.state.run)
+  -- They change to "ask me" before an addon's stop is undone.
+  WCL = deadmines(); advance(20); from(VIGIL, off); assert(WCL.reclaimPending); WCL.db.mode = "ask"; advance(10); assert(not world.logging)
+  -- "/combatlog" and "/wowcoach stop" for the same log: the second is done with it.
+  WCL = deadmines(); four(); from(CHAT, off); WCL:Slash("stop"); advance(60); assert(not WCL.state.stopAsked)
+  advance(300); from(VIGIL, on); assert(world.logging); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(30); assert(world.logging, "not ours to stop")
+  -- Another addon switches off what the player already switched off.
+  WCL = deadmines(); four(); from(CHAT, off); from(VIGIL, off); advance(60); assert(not world.logging)
+  -- "start" right after a reload.
+  WCL = deadmines(); four(); from(CHAT, off); _G.WowCoachDB.mode = "off"
+  WCL = load(_G.WowCoachDB, function() enter("party", "The Deadmines", 36); limit() end, false, _G.WowCoachCharDB)
+  WCL.fire("PLAYER_ENTERING_WORLD", false, true); WCL:Slash("start"); advance(60); assert(world.logging and world.starts == 1)
+  -- A restart that waits with its first half while the player says "only by hand".
+  WCL = load({ stopWhen = "never" }, function() world.inCombat, world.advanced = true, "0" end)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD"); advance(20); limit()
+  world.inCombat = false; WCL.fire("PLAYER_REGEN_ENABLED"); WCL.db.mode = "off"; advance(60); assert(world.starts == 1)
+  -- An addon stops the log as the player comes in for a new visit.
+  WCL = load({ mode = "ask", stopWhen = "never" }); enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  WCL:AnswerAsk({ key = WCL.askingKey }, true); leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(1200)
+  enter("party", "The Deadmines", 36); from(VIGIL, off); advance(10); assert(not world.logging, "asked first")
+end)
+
 test("a yes is for one place and one visit", function()
   local ask = "WOWCOACH_ASK"
   local function yes(WCL) WCL:AnswerAsk({ key = WCL.askingKey }, true); assert(world.logging) end
@@ -2200,7 +2230,14 @@ test("places to go to are marked where they are, with every number readable", fu
     look({ -20, -18, -16, -14, 14, 16, 18, 20 })
     -- The same on a raider's card, where the map is small.
     UI:ShowDraft(); local big = map
-    map = UI.card.map; assert(look({ -2, 2, 65 }) == 3); map = big
+    map = UI.card.map; assert(look({ -2, 2, 65 }) == 3)
+    -- The numbers stand on their own sides of the boss.
+    map:Draw(UI.plan, nil, nil, { { number = 1, x = -2, y = 0 }, { number = 2, x = 2, y = 0 }, { number = 3, x = 0, y = 65 } })
+    local at = {}
+    for _, d in ipairs(map.dots) do if d.count.shown and d.count:GetText() ~= "" then at[d.count:GetText()] = d.dot.point[4] end end
+    local boss = map.at({ x = 0, y = 0 })
+    assert(at["1"] < boss - 20 and at["2"] > boss + 20, at["1"] .. " " .. boss .. " " .. at["2"])
+    map = big
     look({ 5, 5.1, 5.2 })   -- the same to the eye: one marker, all numbers
     -- Two sides of the boss are never one place, also on the small map.
     map.scale = nil
@@ -2339,6 +2376,16 @@ test("groups: nothing crosses over, counts are true, wishes in a fight come true
     -- Two reloads of the sender: two answers.
     recv(3); advance(5); world.sent = {}
     msg("Q:1"); msg("Q:1"); advance(8); msg("Q:2"); advance(8); assert(count("^G:") == 2, count("^G:"))
+    -- Our second question isn't the same as the first, so a lost answer comes again.
+    local had = UI.mine.restored; UI.mine.restored = true
+    world.sent = {}; UI:Ask(); advance(200); local asked = {}; UI.mine.restored = had
+    for _, m in ipairs(world.sent) do if m:find("^Q:") then asked[#asked + 1] = m end end
+    assert(#asked == 2 and asked[1] ~= asked[2], table.concat(asked, " "))
+    -- Two plans close together, then a fight: only the one that counts is confirmed.
+    advance(200); local random = math.random; math.random = function() return 0.9 end; recv(4, { R1 = "Test Player" }); advance(1)
+    math.random = function() return 0.1 end; recv(5, { R2 = "Test Player" }); math.random = random; world.inCombat = true; fire("PLAYER_REGEN_DISABLED"); advance(5)
+    assert(UI.owed and UI.owed:find(UI.mine.id, 1, true)); world.sent = {}
+    world.inCombat = false; fire("PLAYER_REGEN_ENABLED"); advance(5); assert(count("^G:" .. UI.mine.id) == 1 and count("^G:") == 1)
     -- Nobody writes counts into the chat of a leader whose window is closed.
     world.rank = { 2, 1, 0 }; fire("GROUP_ROSTER_UPDATE"); UI:Show(); UI:Open(text); UI:Refresh()
     UI:Send(); if not UI.sending then UI:Send() end
@@ -2370,6 +2417,86 @@ test("groups: nothing crosses over, counts are true, wishes in a fight come true
     UI:ShowHave(); UI.counted = true; UI.main.status:SetText("3 of 3 have the plan"); fire("GROUP_LEFT", 1)
     assert(UI.main.status:GetText() == "")
     assert(UI.token and #UI.token > 0)
+  end)
+end)
+
+test("the last review: seats, groups and names that stay right", function()
+  inRaid(function(UI, P, text, fire, count, ns)
+    assert(loadfile(ADDON_DIR .. "PlanEditor.lua"))("WowCoach", ns)
+    local function open(spots, jobs, moments, keep)
+      if not keep then WowCoachPlanDB = nil end
+      UI:Show()
+      local plan = assert(UI:Open(planText(ns, "WC1~1~1~Test Boss~0.2.0.3~" .. spots .. "~~" .. (moments or "Wave,,,") .. "~" .. jobs))); UI:Refresh()
+      return plan
+    end
+    -- An open job for healers, done by somebody the game calls a damage dealer.
+    local plan = open("Boss,0,0,E;West,-20,0,TMH;East,20,0,R", "1,-,0,Dispel,,H")
+    assert(P.PlaceOf(plan, "J1", "R", true).label == "West" and P.PlaceOf(plan, "R1", "R", true).label == "East")
+    -- A group of its own survives a role that comes and goes.
+    open("Boss,0,0,E;West,-20,0,THMR;East,20,0,", "1,R1,2,A,,;1,R2,3,B,,")
+    for _, to in ipairs({ 3, 2 }) do UI:Change(function(doc) P.Edit.SetRole(doc, to, "R") end) end
+    assert(P.SpotOf(UI.plan, "R1").label == "West" and P.SpotOf(UI.plan, "R2").label == "East")
+    -- A job moves to a seat somebody else had: also after opening the plan again.
+    for _, seats in ipairs({ { "R1", "R2" }, { "R2", "R1" }, { "R1", "R3" }, { "R3", "R1" }, { "R3", "R2" } }) do
+      open("Boss,0,0,E;All,0,8,THMR", "1," .. seats[1] .. ",0,Kick,,;1," .. seats[2] .. ",0,Soak,,")
+      UI:Pick(seats[1], "Lea Der"); UI:Pick(seats[2], "Rai Der")
+      UI:Change(function(doc) P.Edit.RemoveJob(doc, 2) end); UI:Change(function(doc) P.Edit.SetSeat(doc, 1, seats[2]) end)
+      assert(UI.names[seats[2]] == "Lea Der"); UI:Open(UI.plan.text); assert(UI.names[seats[2]] == "Lea Der", seats[2])
+    end
+    -- A hidden second place doesn't come back when the first job goes.
+    open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,A,,,,,,-10:0;1,R1,0,B,,,,,,30:0")
+    UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); assert(UI.plan.jobs[1].at.x == -10)
+    -- Chat says which side.
+    plan = open("Boss,0,0,E;All,0,8,THMR;West,-10,0,;East,10,0,", "1,-,3,Soak,,;1,-,4,Soak,,")
+    local chat = table.concat(P.ChatLines(plan, {}), "\n"); assert(chat:find("(West)", 1, true) and chat:find("(East)", 1, true), chat)
+    -- Start over after dragging the group: the job keeps its person.
+    open("Boss,0,0,E;All,0,8,THMR;West,-10,0,", "1,-,3,Soak,,")
+    UI:Pick("J1", "Lea Der"); UI:Change(function(doc) P.Edit.MoveGroup(doc, 3, 0, -12, 0) end); UI:StartOver()
+    assert(UI.names.J1 == "Lea Der" and WowCoachPlanDB.last["1"].J1 == "Lea Der")
+    -- Your own place isn't averaged with another group's.
+    plan = open("Boss,0,0,E;Left,-4,0,THM;Right,4,0,R;Far,0,65,", "1,R1,2,Soak,,")
+    UI:ShowCard(plan, { R1 = "Test Player" }, "Test Player", nil)
+    local map, right = UI.card.map, false
+    for _, d in ipairs(map.dots) do
+      if d.dot.shown and tostring(d.text:GetText()):find("You", 1, true) then right = math.abs(d.dot.point[4] - map.at({ x = -4, y = 0 })) < 1 end
+    end
+    assert(right); UI.card:Hide()
+    plan = open("Boss,0,0,E;Left,-4,0,THM;Right,4,0,R;Far,0,65,", "1,R1,3,Soak,,")
+    UI:ShowCard(plan, { R1 = "Test Player" }, "Test Player", nil); right = false
+    for _, d in ipairs(map.dots) do
+      if d.dot.shown and tostring(d.text:GetText()):find("You", 1, true) then right = math.abs(d.dot.point[4] - map.at({ x = 4, y = 0 })) < 1 end
+    end
+    assert(right, "also when the other group comes first"); UI.card:Hide()
+    -- The note says when as well.
+    plan = open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,A,,", "Curse,0:20,,;Curse,1:10,Everyone stack,")
+    assert(table.concat(UI:CardLines(plan, {}, "Test Player"), "\n"):find("Curse 1:10", 1, true))
+    -- Two new moments change places: the fields belong to the one that is selected.
+    UI:Edit(true); UI:Change(function(doc) P.Edit.AddMoment(doc, 2) end); UI:Change(function(doc) P.Edit.AddMoment(doc, 3) end)
+    UI.view = 5; UI:Refresh(); local drawn; local refresh = UI.Refresh
+    UI.Refresh = function(...) drawn = true; return refresh(...) end
+    UI:Shift(-1); UI.Refresh = refresh; assert(UI.view == 4 and drawn); UI:Edit(false)
+    -- Undo to a wider plan while editing: every group is on the map.
+    open("Boss,0,0,E;West,-40,0,THM;East,40,0,R", "1,R1,0,A,,")
+    open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,A,,", nil, true)
+    UI:Edit(true); UI:Undo()
+    local x = UI.main.map.at({ x = -40, y = 0 }); assert(x > 0 and x < 640, x); UI:Edit(false)
+    -- A refused send leaves last week's names alone.
+    world.rank = { 2, 1, 0 }; fire("GROUP_ROSTER_UPDATE")
+    open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,A,,"); WowCoachPlanDB.last["1"] = { R1 = "Gone Player" }
+    world.sendAnswer = 1; UI:Send(); if not UI.sending then UI:Send() end
+    advance(30); assert(WowCoachPlanDB.last["1"].R1 == "Gone Player"); world.sendAnswer = 0
+    -- Leaving with the window closed says nothing empty.
+    UI:Send(); if not UI.sending then UI:Send() end
+    advance(15); UI:ShowHave(); assert(UI.counted); UI.main:Hide(); local said = #world.chat
+    fire("GROUP_LEFT", 1); for i = said + 1, #world.chat do assert(not tostring(world.chat[i]):find("|r $"), "an empty line") end
+    -- Joining during a loading screen: the old group's plan doesn't count.
+    assert(UI.mine and UI.mine.over); fire("PLAYER_ENTERING_WORLD", false, false); assert(UI.mine == nil)
+    -- Two requests in one fight: both happen.
+    world.inCombat = true; fire("PLAYER_REGEN_DISABLED"); local ran = {}
+    local command = UI.Command; UI:Command("plancheck"); UI:Command("plan"); UI:Command("plan")
+    UI.Command = function(_, c) ran[#ran + 1] = c end
+    world.inCombat = false; fire("PLAYER_REGEN_ENABLED"); UI.Command = command
+    assert(table.concat(ran, ",") == "plancheck,plan", table.concat(ran, ","))
   end)
 end)
 

@@ -217,27 +217,40 @@ end
 -- its row, so its person goes to the same job, wherever that is now.
 function UI.Carry(from, to, names)
   local out, jobs = {}, {}
-  local function what(plan, seat)
+  local function what(plan, seat, rough)
     local all = {}
     for i, job in ipairs(Plan.JobsOf(plan, seat)) do
       all[i] = table.concat({ job.moment.title, job.moment.when, job.label, job.hint, job.roles or "",
-        job.spot and job.spot.label .. ":" .. job.spot.x .. ":" .. job.spot.y or "", job.at and job.at.x .. ":" .. job.at.y or "" }, "\n")
+        job.spot and job.spot.label .. (rough and "" or ":" .. job.spot.x .. ":" .. job.spot.y) or "", job.at and job.at.x .. ":" .. job.at.y or "" }, "\n")
     end
     return table.concat(all, "\n\n")
   end
-  for _, seat in ipairs(Plan.Seats(to)) do
-    if Plan.IsOpen(seat) then
-      local key = what(to, seat)
+  for seat, name in pairs(names or {}) do if not Plan.IsOpen(seat) then out[seat] = name end end
+  -- The same job in the same place first. Then the same job of a group that was
+  -- moved, if there is only one like it.
+  local old, new = {}, {}
+  for _, seat in ipairs(Plan.Seats(from)) do if Plan.IsOpen(seat) then old[#old + 1] = seat end end
+  for _, seat in ipairs(Plan.Seats(to)) do if Plan.IsOpen(seat) then new[#new + 1] = seat end end
+  for _, rough in ipairs({ false, true }) do
+    local many
+    jobs, many = {}, {}
+    for _, seat in ipairs(new) do
+      local key = what(to, seat, rough)
       jobs[key] = jobs[key] or {}
       table.insert(jobs[key], seat)
     end
-  end
-  for seat, name in pairs(names or {}) do if not Plan.IsOpen(seat) then out[seat] = name end end
-  for _, seat in ipairs(Plan.Seats(from)) do
-    if Plan.IsOpen(seat) and names and names[seat] then
-      local free = jobs[what(from, seat)]
-      if free and free[1] then out[table.remove(free, 1)] = names[seat] end
+    for _, seat in ipairs(old) do local key = what(from, seat, rough); many[key] = (many[key] or 0) + 1 end
+    local left = {}
+    for _, seat in ipairs(old) do
+      local key = what(from, seat, rough)
+      local free = jobs[key]
+      if free and free[1] and (not rough or many[key] == 1 and #free == 1) then
+        local at = table.remove(free, 1)
+        out[at] = names and names[seat]
+        for i, other in ipairs(new) do if other == at then table.remove(new, i) break end end
+      else left[#left + 1] = seat end
     end
+    old = left
   end
   return out
 end
@@ -422,7 +435,10 @@ function UI:LeftGroup()
   end
   self.out, self.owed, self.cardWaiting = nil, nil, false
   self.waiting, self.wants, self.taken = {}, {}, {}
-  if self.counted then self:Status("") end
+  if self.counted then
+    self.counted = false
+    if self.main then self.main.status:SetText("") end
+  end
   db().sent = nil
   if self.mine then self.mine.over = true end
   -- What was on the screen for that group goes with it.
@@ -474,12 +490,13 @@ function UI:Send()
     return self:Status(table.concat(empty, ", ", 1, math.min(4, #empty)) .. (#empty > 4 and " and more" or "") .. ". Press again to send it anyway.")
   end
   self.sure = nil
-  self:Remember()
   self.count = (self.count or 0) + 1
   local id = Plan.NewId(self.count, GetServerTime and GetServerTime() or time(), me(), self.mine and self.mine.from.id)
   local plan, names = self.plan, {}
   for seat, name in pairs(self.names) do names[seat] = name end
   local out = { plan = plan, names = names, stamp = now, from = { id = id, rank = self:RankOf(me()), by = me() }, have = { [me()] = true }, said = {}, back = {} }
+  local key = tostring(plan.encounter)
+  local before = db().last[key]
   local parts = Plan.Pack(plan, names, id)
   if #parts > Plan.MAX_PARTS then return self:Status("This plan is too long to send. Shorten some notes or take some drawings away.") end
   self.out = out
@@ -487,7 +504,14 @@ function UI:Send()
   self:Status("Sending...")
   return self:Queue(parts, sendPart, function(how)
     self.out = nil
-    if how == "all" then out.parts = parts end
+    if how == "all" then
+      out.parts = parts
+      -- Next week the same people again: those who were sent, not a later choice.
+      if db().last[key] == before then
+        db().last[key] = {}
+        for seat, name in pairs(names) do db().last[key][seat] = name end
+      end
+    end
     local beaten = self.mine and not Plan.Replaces(out.from, self.mine.from)
     if how == "all" and not beaten then self.mine = out; self:KeepSent(out) end
     -- Somebody missed a piece while the rest was still waiting for a fight.
@@ -581,7 +605,7 @@ function UI:Ask(again)
     -- One is coming in: look again later, in case it breaks off.
     if Plan.Coming(self.waiting, GetTime()) then return after(Plan.WAIT, function() self:Ask(again) end) end
     local ok, result
-    if not inFight() then ok, result = pcall(sendPart, "Q:" .. UI.token) end
+    if not inFight() then ok, result = pcall(sendPart, "Q:" .. UI.token .. (again and "b" or "")) end
     if inFight() or ok and result == "wait" then return after(HOLD, function() self:Ask(again) end) end
     -- Once more, in case the question or the answer got lost. The sender repeats
     -- a whole plan only every AGAIN seconds.
@@ -833,7 +857,7 @@ function UI:ShowMine()
   if mine.id and not mine.told then
     mine.told, mine.toldAt = true, GetTime()
     local party = self.party
-    after(math.random() * 2, function() answer("G", mine.id, nil, party) end)
+    after(math.random() * 2, function() if self.mine == mine then answer("G", mine.id, nil, party) end end)
   end
 end
 
@@ -1260,7 +1284,10 @@ local function map(parent, width, height, top, bottom, near)
         local b = groups[k]
         if apart(a, b) < CLOSE then
           local n, m = a.size or 1, b.size or 1
-          a.x, a.y, a.size = (a.x * n + b.x * m) / (n + m), (a.y * n + b.y * m) / (n + m), n + m
+          a.size = n + m
+          -- Your own place stays exactly where it is.
+          if b.here and not a.here then a.x, a.y = b.x, b.y
+          elseif not a.here then a.x, a.y = (a.x * n + b.x * m) / (n + m), (a.y * n + b.y * m) / (n + m) end
           a.label = b.here and b.label .. ", " .. a.label or a.label .. ", " .. b.label
           a.here, a.moved = a.here or b.here, a.moved or b.moved
           local people = (a.count or 0) + (b.count or 0)
@@ -1300,10 +1327,32 @@ local function map(parent, width, height, top, bottom, near)
     for _, s in ipairs(numbers) do
       if s.close then
         local x, y = at(s)
-        for try = 0, 47 do
-          local angle, far = (try % 12) * math.pi / 6, 24 + 12 * math.floor(try / 12)
+        -- Away from its neighbours, and with a line that runs over none of them.
+        local cx, cy, n = 0, 0, 0
+        for _, other in ipairs(numbers) do
+          if other ~= s and apart(s, other) < 26 then
+            local ox, oy = at(other)
+            cx, cy, n = cx + ox, cy + oy, n + 1
+          end
+        end
+        local out = math.atan2(y - cy / math.max(n, 1), x - cx / math.max(n, 1))
+        local function clear(tx, ty)
+          for _, other in ipairs(numbers) do
+            if other ~= s then
+              local ox, oy = at(other)
+              local long = (tx - x) ^ 2 + (ty - y) ^ 2
+              local t = math.max(0, math.min(1, ((ox - x) * (tx - x) + (oy - y) * (ty - y)) / long))
+              if t > 0 and (x + t * (tx - x) - ox) ^ 2 + (y + t * (ty - y) - oy) ^ 2 < 25 then return false end
+            end
+          end
+          return true
+        end
+        for try = 0, 95 do
+          local step = try % 12
+          local angle = out + math.ceil(step / 2) * (step % 2 == 1 and 1 or -1) * math.pi / 6
+          local far = 24 + 12 * (math.floor(try / 12) % 4)
           local dx, dy = math.cos(angle) * far, math.sin(angle) * far
-          if not s.dx and x + dx > 12 and x + dx < width - 12 and y + dy < -top - 12 and y + dy > -height + (near and 36 or 12) and free(x + dx, y + dy) then s.dx, s.dy = dx, dy end
+          if not s.dx and (try > 47 or clear(x + dx, y + dy)) and x + dx > 12 and x + dx < width - 12 and y + dy < -top - 12 and y + dy > -height + (near and 36 or 12) and free(x + dx, y + dy) then s.dx, s.dy = dx, dy end
         end
         all[#all + 1] = s
       end
@@ -2022,7 +2071,7 @@ function UI:Refresh()
 end
 
 function UI:Show()
-  if inFight() then self.wish = "plan" return say("the raid plan opens after the fight.") end
+  if inFight() then self:Later("plan") return say("the raid plan opens after the fight.") end
   self.leading = true
   if not self.plan and db().text then self:Open(db().text) end
   local ok, err = pcall(function() self:Build():Show() end)
@@ -2076,7 +2125,7 @@ function UI:CardLines(plan, names, name)
   end
   local own = #lines
   for _, moment in ipairs(plan.moments) do
-    if moment.note ~= "" then lines[#lines + 1] = "|cff9a9ca6" .. moment.title .. "|r  |cffc6c8ce" .. moment.note .. "|r" end
+    if moment.note ~= "" then lines[#lines + 1] = "|cff9a9ca6" .. moment.title .. (moment.when ~= "" and " " .. moment.when or "") .. "|r  |cffc6c8ce" .. moment.note .. "|r" end
   end
   return lines, seat, spot, own, moves
 end
@@ -2273,9 +2322,15 @@ function UI:FightEnded()
   end
   self:ShowWaiting()
   -- What they asked for during the fight.
-  local wish = self.wish
-  self.wish = nil
-  if wish then self:Command(wish) end
+  local wishes = self.wishes or {}
+  self.wishes = nil
+  for _, wish in ipairs(wishes) do self:Command(wish) end
+end
+
+function UI:Later(command)
+  self.wishes = self.wishes or {}
+  for _, wish in ipairs(self.wishes) do if wish == command then return end end
+  table.insert(self.wishes, command)
 end
 
 function UI:ShowWaiting()
@@ -2288,7 +2343,7 @@ end
 -- plan needs and says in your own chat what works. In a group it also sends one
 -- message to the group's addons and waits for it to come back.
 function UI:SelfCheck()
-  if inFight() then self.wish = "plancheck" return say("the check runs after the fight.") end
+  if inFight() then self:Later("plancheck") return say("the check runs after the fight.") end
   local function row(what, ok, detail)
     sayLater((ok and "|cff5cd99aworks|r  " or "|cffff6655doesn't work|r  ") .. what .. (detail and ": " .. tostring(detail) or ""))
   end
@@ -2344,7 +2399,7 @@ function UI:Command(command)
     self:SelfCheck()
   elseif command == "myjob" then
     if not self.mine or self.mine.over then say("nobody has sent a plan yet.")
-    elseif inFight() then self.wish = "myjob" say("your card opens after the fight.")
+    elseif inFight() then self:Later("myjob") say("your card opens after the fight.")
     else self:ShowOwn(self.mine.plan, self.mine.names, self.mine.id) end
   else
     return false
@@ -2422,6 +2477,7 @@ local HANDLERS = {
     if login then db().sent = nil end
     UI.encounter = encounterNow()
     UI.grouped = IsInGroup and IsInGroup() or false
+    if UI.grouped and UI.mine and UI.mine.over then UI.mine = nil end
     -- After a reload it is still the same group; after a login maybe not.
     if reloaded and UI.grouped then pcall(UI.RestoreSent, UI) end
     UI:Ask()

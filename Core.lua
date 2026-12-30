@@ -495,11 +495,15 @@ function WCL:RestartLog(isOff, place)
   if not self.state.startedByUs then return end
   local kind, _, key = self:CurrentPlace()
   local function later(off) return self:RetryLater(function() self:RestartLog(off, key) end) end
-  if isOff then
-    if place ~= key or not self:Wants(kind) then   -- not for here: decide anew
-      self.state.startedByUs, self.state.run = false, nil
+  if place then   -- after a wait: is it still for here, and still what they want?
+    local mode, run = self:RecordingMode(kind), self.state.run
+    local agreed = key == "world" and self.state.worldAgreed or run and run.key == key and run.agreed
+    if place ~= key or not (mode == "auto" or mode == "ask" and agreed) then
+      if isOff then self.state.startedByUs, self.state.run = false, nil end
       return self:Evaluate()
     end
+  end
+  if isOff then
     local on = self:CallGame()
     if on == nil then return later(true) end
     if on then   -- somebody else started one meanwhile: that one is theirs
@@ -1066,9 +1070,13 @@ function WCL:OnLoggingCombatCalled(wanted)
     self.outside = outside
   end
   local call = { caller = caller, addon = addon, place = (select(3, self:CurrentPlace())) }
-  if wanted then outside.start = call else outside.stop, outside.start = call, nil end
+  local already = outside.stop and not outside.start   -- off since an earlier call: that one counts
+  if wanted then outside.start = call elseif not already then outside.stop, outside.start = call, nil end
   if caller ~= "addon" and self.retry then self.retry.wish = nil end   -- they changed their mind
-  self.state.stopSeen = not wanted and caller ~= "addon" and call.place or nil   -- also after a reload
+  -- Also after a reload: who stopped it, and that a new one may be theirs.
+  if wanted then self.state.stopSeen = nil
+  elseif not already then self.state.stopSeen = caller ~= "addon" and call.place or nil end
+  if outside.stop and outside.start then self.state.startedByUs = false end
   if self:CallGame() == nil and C_Timer and C_Timer.After then
     C_Timer.After(self.LIMIT_SECONDS, safe(function()
       if self.outside == outside then self:CallGame() end
@@ -1089,6 +1097,7 @@ end
 -- where: the place of the call; the game may have confirmed it only later.
 function WCL:OnLoggingChanged(on, caller, addon, where)
   local instanceType, _, key = self:CurrentPlace()
+  if self.entered then self:TrackVisit(instanceType, key) end   -- the last visit's yes doesn't count here
   local wasOurs, run = self.state.startedByUs, self.state.run
   if not self.entered and not on then return self:Notify() end   -- whose it was isn't known yet
   self:CancelStop()
@@ -1103,6 +1112,10 @@ function WCL:OnLoggingChanged(on, caller, addon, where)
     self:HideAsk()
   else
     self.state.externalStart, self.state.externalBy = nil, nil
+    if self.state.stopAsked then   -- off now, as they asked before
+      self:Remember("manualOff", self.state.stopAsked, true)
+      self.state.stopAsked = nil
+    end
     if where and where ~= key then   -- it was about the place before
       if caller ~= "addon" then self:Remember("manualOff", where, true) end
       return self:Evaluate()
@@ -1532,7 +1545,8 @@ function WCL:Slash(input)
     self.state.stopAsked = nil
     self.dismissedKey = nil
     -- It may have gone off a moment ago.
-    if self.known and self:IsLogging() and (self.unsure or self.outside) and self:CallGame() == nil then
+    self.state.stopSeen = nil
+    if self:IsLogging() and (not self.known or self.unsure or self.outside) and self:CallGame() == nil then
       self:RetryLater(function() self:Slash("start") end)
       if self.retry then self.retry.wish = true end
       return
