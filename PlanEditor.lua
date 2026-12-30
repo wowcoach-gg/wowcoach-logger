@@ -103,7 +103,9 @@ end
 -- For Undo: the plan and who had what. kept: where each open job went.
 function UI:Before(kept, other, given)
   self.history = self.history or {}
-  table.insert(self.history, { text = self.plan.text, names = moved(self.names), last = moved(self:OnTheWay(self.plan) or last(self.plan)), kept = kept, other = other, given = given })
+  -- Also the names on their way, for this version's rows: they count if they arrive.
+  local keep = self:OnTheWay(self.plan)
+  table.insert(self.history, { text = self.plan.text, names = moved(self.names), last = moved(last(self.plan)), out = keep and self.out, keep = keep and moved(keep), kept = kept, other = other, given = given })
   if #self.history > UNDO then table.remove(self.history, 1) end
 end
 
@@ -134,7 +136,7 @@ function UI:Picked(seat, name)
     if not person or not Plan.Fits(plan, from, person.role) then return end
     local names, cannot = Plan.Put(plan, self.raid, was.names or {}, from, name)
     if cannot then return end
-    was.names, was.last, seat = names, moved(names), from
+    was.names, was.last, was.keep, seat = names, moved(names), nil, from
   end
 end
 
@@ -143,7 +145,8 @@ function UI:Undo()
   local was = self.history and table.remove(self.history)
   local plan = was and Plan.Read(was.text)
   if not plan then return self:Status("There is nothing to undo.") end
-  last(plan, was.last or {})
+  last(plan, was.keep and was.out.done and was.keep or was.last or {})
+  if was.keep and was.out == self.out then self.out.keep = was.keep end
   local saved = WowCoachPlanDB.plans[tostring(plan.encounter)]
   if was.base and saved then saved.base = was.base end   -- another plan was pasted over this one
   self:Reframe()

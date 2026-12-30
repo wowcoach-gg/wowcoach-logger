@@ -532,6 +532,7 @@ function UI:Send()
     if how == "all" then
       out.parts = parts
       -- Next week the same people again: those who were sent, not a later choice.
+      out.done = true
       if out.keep then db().last[key] = out.keep end
     end
     local beaten = self.mine and not Plan.Replaces(out.from, self.mine.from)

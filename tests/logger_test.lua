@@ -2601,6 +2601,14 @@ test("roles, chat and names after the fifth review", function()
     UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); send(); advance(2); assert(UI.sending)
     UI:Change(function(doc) P.Edit.Set(doc.jobs[1], 5, "Now") end); advance(60); assert(not UI.sending); UI:Undo()
     assert(UI:Open(UI.plan.text)); assert(UI.names.J1 == "Lea Der", tostring(UI.names.J1))
+    -- The same when the send fails: last week's names stay.
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Soak,,", many()); WowCoachPlanDB.last["1"] = { J1 = "Lea Der" }; UI.names = { J1 = "Test Player" }
+    send(); advance(2); assert(UI.sending); UI:Change(function(doc) P.Edit.Set(doc.jobs[1], 5, "Now") end)
+    fire("GROUP_LEFT", 1); assert(not UI.sending); fire("GROUP_ROSTER_UPDATE"); UI:Undo(); assert(WowCoachPlanDB.last["1"].J1 == "Lea Der")
+    -- Undone while it is still on its way: the rows of that version count.
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", many()); UI.names = { J1 = "Rai Der", J2 = "Lea Der" }
+    send(); UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); UI:Undo(); advance(60)
+    assert(WowCoachPlanDB.last["1"].J1 == "Rai Der" and WowCoachPlanDB.last["1"].J2 == "Lea Der")
     -- A choice for another boss meanwhile.
     open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", many()); UI.names = { J1 = "Lea Der", J2 = "Rai Der" }
     send(); assert(UI:Open(planText(ns, "WC1~2~1~Other~0.2.0.3~Boss,0,0,E;All,0,8,THMR~~Wave,,,~1,-,0,Kick,,"))); UI:Pick("J1", "Rai Der")
