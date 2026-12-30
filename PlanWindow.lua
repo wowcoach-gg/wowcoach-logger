@@ -18,6 +18,7 @@ local LINE = 0.3            -- seconds between two messages
 local BURST, SLOW = 8, 1.1  -- the game takes about ten at once, then one a second
 local QUIET = 6             -- seconds without a new piece before we ask for the missing ones
 local AGAIN = 20            -- seconds between two repeats of a whole plan
+local REPEATS = 20          -- repeats in five minutes, whoever asks for them
 local HOLD = 3              -- seconds between two looks whether a fight or a lock is over
 local LONGEST = 900         -- seconds a plan on its way waits for that
 local TRIES = 6             -- times one piece is sent again when the game says "too fast"
@@ -532,6 +533,10 @@ function UI:Repeat(which)
     end
     self.wanted = {}
     if #lines == 0 then return end
+    local many = mine.many
+    if not many or GetTime() - many.at > 300 then many = { n = 0, at = GetTime() }; mine.many = many end
+    many.n = many.n + 1
+    if many.n > REPEATS then return end
     self:Queue(lines, sendPart, function() if not self:Behind() and self.main and self.main:IsShown() then self:ShowHave() end end, function() return self.mine == mine and mayLead() end, function() end, true)
   end
   after(2.5, go)
@@ -638,10 +643,15 @@ function UI:Want(sender, id)
     if self.mine and self.mine.from.id == id and self.mine.from.by == sender then return end
     local w = self.waiting[sender] and self.waiting[sender][id]
     if not w or (w.asked or 0) >= 3 or (w.tried or 0) >= 10 then return end
+    -- Gone, or not allowed to send any more: nobody would answer.
+    if (self:RankOf(sender) or 0) < 1 then self:ReadRaid() end
+    if (self:RankOf(sender) or 0) < 1 then return end
+    -- The game's own lock can last: the timer ends, and we ask for the whole plan.
+    if (w.waited or 0) >= LONGEST then self.waiting[sender][id] = nil return self:Ask() end
     local missing = not inFight() and Plan.Missing(self.waiting, sender, id, GetTime(), QUIET)
     if missing and missing ~= "" then
       local ok, result = pcall(sendPart, "N:" .. id .. ":" .. missing)
-      if not ok or result ~= "wait" then w.tried = (w.tried or 0) + 1 end
+      if ok and result == "wait" then w.waited = (w.waited or 0) + QUIET else w.tried = (w.tried or 0) + 1 end
       if ok and result == nil then Plan.Asked(self.waiting, sender, id, GetTime()) end
     end
     self:Want(sender, id)
@@ -707,7 +717,8 @@ function UI:OnMessage(prefix, message, where, sender)
     local mine = self.mine
     if mine.told and not mine.heard and now - (mine.toldAt or 0) >= AGAIN / 2 then
       mine.toldAt = now
-      after(math.random() * 4, function() if self.mine == mine then answer("G", mine.id) end end)
+      local party = self.party
+      after(math.random() * 4, function() if self.mine == mine then answer("G", mine.id, nil, party) end end)
     end
     return
   end
@@ -730,6 +741,7 @@ function UI:OnMessage(prefix, message, where, sender)
   if self.mine and not Plan.Replaces(from, self.mine.from) then return end
   local ours = self.mine and self.mine.have or self.out
   self.mine = { plan = plan, names = names, id = id, from = from }
+  db().sent = nil   -- ours doesn't count any more, also after a reload
   -- Ours is later and on its way: this card opens only if ours breaks off.
   if self.out and Plan.Replaces(self.out.from, from) then return end
   if ours then
@@ -765,7 +777,8 @@ function UI:ShowMine()
   -- forty answers at once is a lot.
   if mine.id and not mine.told then
     mine.told, mine.toldAt = true, GetTime()
-    after(math.random() * 2, function() answer("G", mine.id) end)
+    local party = self.party
+    after(math.random() * 2, function() answer("G", mine.id, nil, party) end)
   end
 end
 

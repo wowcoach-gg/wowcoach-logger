@@ -2018,6 +2018,34 @@ test("an ordinary raider's own draft is not on the small map, and saved lists ha
   end)
 end)
 
+test("sending: nothing old after a reload, in another group, or for ever", function()
+  inRaid(function(UI, P, text, fire, count)
+    local plan = P.Read(text)
+    local function msg(m, who) UI:OnMessage("WOWCOACHPLAN", m, "RAID", who or "Lea-Der") end
+    local function id(n) return P.NewId(n, GetServerTime(), "Lea Der") end
+    fire("GROUP_ROSTER_UPDATE")
+    -- The confirmation of a plan doesn't go to the next group.
+    for _, m in ipairs(P.Pack(plan, {}, id(1))) do msg(m) end
+    fire("GROUP_LEFT", 1); fire("GROUP_ROSTER_UPDATE"); advance(5); assert(count("^G:") == 0)
+    -- The game's lock lasts: the timer for missing pieces ends.
+    world.locked = true; msg(P.Pack(plan, {}, id(2))[1]); advance(1500); assert(not next(UI.wants))
+    world.locked = false; advance(30); assert(count("^Q") > 0, "then it asks for the whole plan")
+    -- Nobody asks somebody who can't send any more.
+    msg(P.Pack(plan, {}, id(3))[1]); assert(next(UI.wants)); world.rank[2] = 0
+    fire("GROUP_ROSTER_UPDATE"); advance(40); assert(count("^N:") == 0 and not next(UI.wants))
+    -- Ours was replaced: a reload doesn't bring it back.
+    world.rank = { 2, 1, 0 }; fire("GROUP_ROSTER_UPDATE")
+    UI:Show(); assert(UI:Open(text)); UI:Refresh(); UI:Send(); if not UI.sending then UI:Send() end
+    advance(15); assert(UI.mine.parts and WowCoachPlanDB.sent)
+    -- Forever asking gets a limited number of repeats.
+    world.sent = {}
+    for i = 1, 250 do msg("N:" .. UI.mine.from.id .. ":1", i % 2 == 0 and "Rai-Der" or "Lea-Der"); UI.mine.asks = {}; advance(1) end
+    assert(count("^P:") > 5 and count("^P:") <= 20, count("^P:"))
+    for _, m in ipairs(P.Pack(plan, {}, id(4))) do msg(m) end
+    assert(UI.mine.from.by == "Lea Der" and not WowCoachPlanDB.sent)
+  end)
+end)
+
 test("places to go to are shown where they are, close ones as one", function()
   inRaid(function(UI, P, text)
     UI:Show(); assert(UI:Open(text)); UI:Refresh()
