@@ -15,8 +15,8 @@ local ROLE_COLOR = { T = { 0.38, 0.65, 1 }, H = { 0.36, 0.85, 0.6 }, M = { 1, 0.
 local LINE = 0.3            -- seconds between two messages
 local BURST, SLOW = 8, 1.1  -- the game takes about ten at once, then one a second
 local TRIES = 6             -- times one piece is sent again when the game says "too fast"
-local ROWS = 16             -- seats shown at once in the leader's window
-local CARD = 560            -- the tallest a card gets
+local ROWS = 9              -- seats shown at once in the leader's window
+local CARD = 640            -- the tallest a card gets
 
 local function say(text)
   if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage("|cffff8000WowCoach:|r " .. text) end
@@ -97,7 +97,7 @@ local function secret(value) return issecretvalue and issecretvalue(value) or fa
 
 local function db()
   if type(WowCoachPlanDB) ~= "table" then WowCoachPlanDB = {} end
-  for _, key in ipairs({ "roles", "last" }) do
+  for _, key in ipairs({ "roles", "last", "plans" }) do
     if type(WowCoachPlanDB[key]) ~= "table" then WowCoachPlanDB[key] = {} end
   end
   return WowCoachPlanDB
@@ -188,6 +188,7 @@ function UI:Open(text)
   if not plan then return nil, problem end
   self.plan = plan
   db().text = plan.text
+  db().plans[tostring(plan.encounter)] = { text = plan.text, boss = plan.boss, at = GetServerTime and GetServerTime() or time and time() or 0 }
   self:ReadRaid()
   self.names = Plan.Fill(plan, self.raid, nil, db().last[tostring(plan.encounter)])
   return plan
@@ -499,6 +500,10 @@ end
 
 -- Drawing -----------------------------------------------------------------------
 
+local INK, PANEL, RAISED, EDGE = { 0.035, 0.037, 0.045 }, { 0.062, 0.066, 0.078 }, { 0.105, 0.11, 0.128 }, { 0.19, 0.195, 0.22 }
+local DISC = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+local SKULL = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8"
+
 local function box(parent, r, g, b, a)
   local t = parent:CreateTexture(nil, "BACKGROUND")
   t:SetAllPoints(parent)
@@ -506,11 +511,46 @@ local function box(parent, r, g, b, a)
   return t
 end
 
-local function words(parent, font, color)
+-- A hairline on some sides of a frame: "T", "B", "L", "R".
+local function edges(f, sides, color)
+  for side in (sides or "TBLR"):gmatch(".") do
+    local t = f:CreateTexture(nil, "BORDER")
+    t:SetColorTexture(color and color[1] or EDGE[1], color and color[2] or EDGE[2], color and color[3] or EDGE[3])
+    if side == "T" or side == "B" then
+      t:SetPoint(side == "T" and "TOPLEFT" or "BOTTOMLEFT")
+      t:SetPoint(side == "T" and "TOPRIGHT" or "BOTTOMRIGHT")
+      t:SetHeight(1)
+    else
+      t:SetPoint(side == "L" and "TOPLEFT" or "TOPRIGHT")
+      t:SetPoint(side == "L" and "BOTTOMLEFT" or "BOTTOMRIGHT")
+      t:SetWidth(1)
+    end
+  end
+end
+
+-- size and outline change the game's own font, so every language keeps its letters.
+local function words(parent, font, color, size, outline)
   local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontHighlight")
   fs:SetJustifyH("LEFT")
+  if size then
+    pcall(function()
+      local file = fs:GetFont()
+      fs:SetFont(file, size, outline and "OUTLINE" or "")
+    end)
+  end
   if color then fs:SetTextColor(color[1], color[2], color[3]) end
   return fs
+end
+
+-- From see-through to dark, so words on a picture stay readable.
+local function shade(parent, orientation, from, to)
+  local t = parent:CreateTexture(nil, "ARTWORK")
+  t:SetColorTexture(1, 1, 1, 1)
+  local ok = pcall(function()
+    t:SetGradient(orientation, CreateColor(INK[1], INK[2], INK[3], from), CreateColor(INK[1], INK[2], INK[3], to))
+  end)
+  if not ok then t:SetColorTexture(INK[1], INK[2], INK[3], math.min(from, to) + 0.25) end
+  return t
 end
 
 local function window(name, width, height)
@@ -527,54 +567,128 @@ local function window(name, width, height)
   f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", f.StartMoving)
   f:SetScript("OnDragStop", f.StopMovingOrSizing)
-  box(f, 0.05, 0.055, 0.075, 0.97)
-  local top = f:CreateTexture(nil, "BORDER")
-  top:SetPoint("TOPLEFT")
-  top:SetPoint("TOPRIGHT")
-  top:SetHeight(2)
-  top:SetColorTexture(ORANGE[1], ORANGE[2], ORANGE[3])
-  local ok, close = pcall(CreateFrame, "Button", nil, f, "UIPanelCloseButton")
-  if ok and close then
-    close:SetPoint("TOPRIGHT", 0, -2)
-    close:SetScript("OnClick", function() f:Hide() end)
-    f.close = close
-  end
+  box(f, INK[1], INK[2], INK[3])
+  -- A small or strongly scaled screen gets a smaller window, never a cut one.
+  pcall(function()
+    local room = math.min(UIParent:GetWidth() / (width + 40), UIParent:GetHeight() / (height + 40))
+    if room < 1 then f:SetScale(math.max(0.5, room)) end
+  end)
   f:Hide()
   if name and UISpecialFrames then table.insert(UISpecialFrames, name) end
   return f
 end
 
+-- Everything that lies over the map and the lists: the frame of the window and
+-- its close button.
+local function finish(f)
+  local rim = CreateFrame("Frame", nil, f)
+  rim:SetAllPoints(f)
+  rim:SetFrameLevel((f:GetFrameLevel() or 1) + 30)
+  edges(rim)
+  local close = CreateFrame("Button", nil, rim)
+  close:SetSize(30, 30)
+  close:SetPoint("TOPRIGHT", -6, -6)
+  local x = words(close, "GameFontHighlight", GREY, 20)
+  x:SetPoint("CENTER", 0, 1)
+  x:SetText("×")
+  close:SetScript("OnEnter", function() x:SetTextColor(WHITE[1], WHITE[2], WHITE[3]) end)
+  close:SetScript("OnLeave", function() x:SetTextColor(GREY[1], GREY[2], GREY[3]) end)
+  close:SetScript("OnClick", function() f:Hide() end)
+  f.close = close
+end
+
 local function button(parent, text, width, main, onClick)
   local b = CreateFrame("Button", nil, parent)
-  b:SetSize(width, 28)
-  local back = main and box(b, ORANGE[1], ORANGE[2], ORANGE[3]) or box(b, 0.13, 0.14, 0.18)
-  b:SetScript("OnEnter", function() back:SetAlpha(0.8) end)
-  b:SetScript("OnLeave", function() back:SetAlpha(1) end)
-  local label = words(b, "GameFontHighlight", main and { 0.08, 0.05, 0 } or WHITE)
+  b:SetSize(width, main and 36 or 28)
+  local back = main and box(b, ORANGE[1], ORANGE[2], ORANGE[3]) or box(b, RAISED[1], RAISED[2], RAISED[3])
+  if not main then edges(b) end
+  local label = words(b, "GameFontHighlight", main and { 0.09, 0.045, 0 } or WHITE, main and 14 or 12)
+  if main then label:SetShadowOffset(0, 0) end
   label:SetPoint("CENTER")
   label:SetText(text)
+  b:SetScript("OnEnter", function() back:SetAlpha(0.82) end)
+  b:SetScript("OnLeave", function() back:SetAlpha(1) end)
   b.label = label
   b:SetScript("OnClick", safe(onClick))
   return b
 end
 
--- The room from above: its outline, the boss, the spots, and "you" in orange.
--- moment: shows where the groups stand then. moves: where "you" go during the
--- fight, as numbers, each with a line from the usual place.
-local function map(parent, width, height)
+-- Paints the game's own picture of a place on a frame. x1, y1: the plan's yards
+-- at the frame's top left corner. True when there is one.
+local function picture(f, tiles, encounter, x1, y1, width, height, scale, dim)
+  local pieces, light
+  if ns.PlanMaps then pieces, light = ns.PlanMaps.Pieces(encounter, x1, y1, x1 + width / scale, y1 + height / scale) end
+  for i, piece in ipairs(pieces or {}) do
+    local t = tiles[i]
+    if not t then
+      t = f:CreateTexture(nil, "BORDER")
+      tiles[i] = t
+    end
+    local bright = light * (dim or 1)
+    t:SetTexture(piece[1])
+    t:SetTexCoord(piece[6], piece[7], piece[8], piece[9])
+    t:SetVertexColor(bright, bright, bright)
+    t:SetSize(piece[4] * scale, piece[5] * scale)
+    t:ClearAllPoints()
+    t:SetPoint("TOPLEFT", f, "TOPLEFT", (piece[2] - x1) * scale, -(piece[3] - y1) * scale)
+    t:Show()
+  end
+  for i = #(pieces or {}) + 1, #tiles do tiles[i]:Hide() end
+  return pieces ~= nil
+end
+
+-- The fight from above: the game's own picture of the place, the boss, where
+-- each group stands and how many they are, and "you" in orange. Without a
+-- picture it shows the outline of the room.
+-- moment: shows where the groups stand then, with a line from where they were.
+-- moves: where "you" go during the fight, as numbers.
+-- top, bottom: the room words over the map take from it. near: show only where
+-- people stand, not the whole room.
+local function map(parent, width, height, top, bottom, near)
   local m = CreateFrame("Frame", nil, parent)
   m:SetSize(width, height)
-  box(m, 0.09, 0.1, 0.13)
-  m.dots, m.lines, m.paths = {}, {}, {}
+  box(m, PANEL[1], PANEL[2], PANEL[3])
+  m.dots, m.lines, m.paths, m.tiles = {}, {}, {}, {}
+  -- Lines and markers have a frame of their own: always over the picture.
+  local over = CreateFrame("Frame", nil, m)
+  over:SetAllPoints(m)
+  m.over = over
+  top, bottom = top or 14, bottom or 14
+
+  local function pin(i)
+    local d = m.dots[i]
+    if d then return d end
+    d = { dark = over:CreateTexture(nil, "ARTWORK", nil, 0), dot = over:CreateTexture(nil, "ARTWORK", nil, 1), core = over:CreateTexture(nil, "ARTWORK", nil, 2) }
+    d.dark:SetVertexColor(0, 0, 0)
+    d.dark:SetPoint("CENTER", d.dot, "CENTER")
+    d.core:SetPoint("CENTER", d.dot, "CENTER")
+    d.text = words(over, "GameFontHighlight", WHITE, 13, true)
+    d.count = words(over, "GameFontHighlight", WHITE, 13, true)
+    d.count:SetPoint("CENTER", d.dot, "CENTER", 0, 0)
+    m.dots[i] = d
+    return d
+  end
+
   function m:Draw(plan, mine, moment, moves)
     local all, paths = {}, {}
+    for _, s in ipairs(plan.spots) do
+      local p, people, first = Plan.Stand(s, moment), 0, nil
+      for _, role in ipairs(Plan.ROLES) do
+        if plan.home[role] == s then
+          people = people + (plan.counts[role] or 0)
+          first = first and "" or role
+        end
+      end
+      local moved = p ~= s and (p.x - s.x) ^ 2 + (p.y - s.y) ^ 2 >= 1
+      if moved then
+        paths[#paths + 1] = { s, p }
+        all[#all + 1] = { x = s.x, y = s.y, ghost = true, label = "" }
+      end
+      all[#all + 1] = { label = s == mine and "You" or s.label, x = p.x, y = p.y, here = s == mine, moved = moved, color = ROLE_COLOR[first or ""], count = people > 0 and people or nil }
+    end
+    table.sort(all, function(a, b) return (a.here and 2 or a.ghost and 0 or 1) < (b.here and 2 or b.ghost and 0 or 1) end)
     for _, e in ipairs(#plan.enemies > 0 and plan.enemies or { { label = "Boss", x = 0, y = 0 } }) do
       all[#all + 1] = { label = e.label, x = e.x, y = e.y, boss = true, friend = e.friend }
-    end
-    for _, s in ipairs(plan.spots) do
-      local p = Plan.Stand(s, moment)
-      all[#all + 1] = { label = s == mine and "You" or s.label, x = p.x, y = p.y, here = s == mine }
-      if p ~= s then paths[#paths + 1] = { s, p } end
     end
     for _, job in ipairs(plan.jobs) do
       if moment and job.at and job.moment == moment then all[#all + 1] = { label = job.label, x = job.at.x, y = job.at.y, own = true } end
@@ -583,91 +697,124 @@ local function map(parent, width, height)
     for _, to in ipairs(moves or {}) do
       if not seen[to.number] then
         seen[to.number] = true
-        all[#all + 1] = { label = to.number, x = to.x, y = to.y, number = true }
+        all[#all + 1] = { label = "", count = to.number, x = to.x, y = to.y, number = true }
       end
       if to.from then paths[#paths + 1] = { to.from, to } end
     end
-    local minX, maxX, minY, maxY = 0, 0, 0, 0
-    for _, list in ipairs({ plan.spots, plan.floor, all }) do
-      for _, s in ipairs(list) do
-        minX, maxX = math.min(minX, s.x), math.max(maxX, s.x)
-        minY, maxY = math.min(minY, s.y), math.max(maxY, s.y)
-      end
+    -- The same part of the room at every moment: the map never jumps.
+    local least = near and 20 or 12
+    local minX, maxX, minY, maxY = -least, least, -least, least
+    local function fit(p)
+      minX, maxX = math.min(minX, p.x), math.max(maxX, p.x)
+      minY, maxY = math.min(minY, p.y), math.max(maxY, p.y)
     end
-    local scale = math.min((width - 24) / math.max(1, maxX - minX), (height - 24) / math.max(1, maxY - minY))
-    local left, top = (width - (maxX - minX) * scale) / 2, (height - (maxY - minY) * scale) / 2
-    local function at(s) return left + (s.x - minX) * scale, -(top + (s.y - minY) * scale) end
-    if self.CreateLine then
-      for i, a in ipairs(plan.floor) do
+    for _, list in ipairs({ plan.spots, plan.enemies, all, not near and plan.floor or nil }) do
+      for _, p in ipairs(list) do fit(p) end
+    end
+    for _, step in ipairs(plan.moments) do
+      for _, p in pairs(step.moves) do fit(p) end
+    end
+    for _, job in ipairs(plan.jobs) do if job.at then fit(job.at) end end
+    local scale = math.min((width - 40) / (maxX - minX), (height - top - bottom) / (maxY - minY))
+    local x1 = (minX + maxX) / 2 - width / scale / 2
+    local y1 = (minY + maxY) / 2 - (top + (height - top - bottom) / 2) / scale
+    local function at(p) return (p.x - x1) * scale, -(p.y - y1) * scale end
+
+    self.pictured = picture(self, self.tiles, plan.encounter, x1, y1, width, height, scale)
+
+    local floor = self.pictured and {} or plan.floor
+    if over.CreateLine then
+      for i, a in ipairs(floor) do
         local line = self.lines[i]
         if not line then
-          line = self:CreateLine(nil, "BORDER")
-          line:SetThickness(1.5)
-          line:SetColorTexture(0.36, 0.39, 0.46)
+          line = over:CreateLine(nil, "BORDER")
+          line:SetThickness(2)
+          line:SetColorTexture(0.33, 0.35, 0.41)
           self.lines[i] = line
         end
         local ax, ay = at(a)
-        local bx, by = at(plan.floor[i + 1] or plan.floor[1])
-        line:SetStartPoint("TOPLEFT", self, ax, ay)
-        line:SetEndPoint("TOPLEFT", self, bx, by)
+        local bx, by = at(floor[i + 1] or floor[1])
+        line:SetStartPoint("TOPLEFT", over, ax, ay)
+        line:SetEndPoint("TOPLEFT", over, bx, by)
         line:Show()
       end
-    end
-    for i = #plan.floor + 1, #self.lines do self.lines[i]:Hide() end
-    if self.CreateLine then
-      for i, path in ipairs(paths) do
-        local line = self.paths[i]
+      -- A dark line under each orange one keeps it visible on snow.
+      for i = 1, #paths * 2 do
+        local line, path = self.paths[i], paths[math.ceil(i / 2)]
         if not line then
-          line = self:CreateLine(nil, "BORDER")
-          line:SetThickness(2)
-          line:SetColorTexture(1, 0.5, 0, 0.45)
+          line = over:CreateLine(nil, "BORDER", nil, i % 2 == 1 and 1 or 2)
+          line:SetThickness(i % 2 == 1 and 6 or 3)
+          if i % 2 == 1 then line:SetColorTexture(0, 0, 0, 0.55) else line:SetColorTexture(ORANGE[1], ORANGE[2], ORANGE[3]) end
           self.paths[i] = line
         end
         local ax, ay = at(path[1])
         local bx, by = at(path[2])
-        line:SetStartPoint("TOPLEFT", self, ax, ay)
-        line:SetEndPoint("TOPLEFT", self, bx, by)
+        line:SetStartPoint("TOPLEFT", over, ax, ay)
+        line:SetEndPoint("TOPLEFT", over, bx, by)
         line:Show()
       end
     end
-    for i = #paths + 1, #self.paths do self.paths[i]:Hide() end
+    for i = #floor + 1, #self.lines do self.lines[i]:Hide() end
+    for i = #paths * 2 + 1, #self.paths do self.paths[i]:Hide() end
+
+    local names = {}
     for i, s in ipairs(all) do
-      local d = self.dots[i]
-      if not d then
-        d = { dot = self:CreateTexture(nil, "ARTWORK"), text = words(self, "GameFontHighlightSmall") }
-        self.dots[i] = d
-      end
-      local color = s.friend and { 0.3, 0.8, 0.45 } or s.boss and { 0.85, 0.25, 0.25 } or (s.here or s.own) and ORANGE or s.number and { 0.42, 0.21, 0 } or { 0.45, 0.48, 0.56 }
-      local size = s.boss and 18 or (s.here or s.number) and 16 or 10
+      local d = pin(i)
+      local size = s.boss and 34 or s.ghost and 12 or s.own and 16 or 26
+      local color = s.friend and { 0.3, 0.8, 0.45 } or (s.here or s.own or s.number or s.moved) and ORANGE or s.color or { 0.72, 0.75, 0.8 }
+      local skull = s.boss and not s.friend
+      d.dot:SetTexture(skull and SKULL or DISC)
       d.dot:SetSize(size, size)
-      d.dot:SetColorTexture(color[1], color[2], color[3])
+      if skull then d.dot:SetVertexColor(1, 1, 1) else d.dot:SetVertexColor(color[1], color[2], color[3]) end
+      d.dot:SetAlpha(s.ghost and 0.6 or 1)
+      d.dark:SetTexture(DISC)
+      d.dark:SetSize(size + (skull and 8 or 4), size + (skull and 8 or 4))
+      d.dark:SetAlpha(skull and 0.55 or 0.85)
+      -- A ring in the group's colour with the number of people inside.
+      d.core:SetTexture(DISC)
+      d.core:SetSize(size - 6, size - 6)
+      d.core:SetVertexColor(INK[1], INK[2], INK[3])
+      d.core:SetShown(not skull and not s.ghost and not s.own and not s.here)
       d.dot:ClearAllPoints()
       local x, y = at(s)
-      d.dot:SetPoint("CENTER", self, "TOPLEFT", x, y)
-      -- A name goes away from the middle, and an enemy's to the side where
-      -- nobody stands, so no name covers another dot.
-      d.text:ClearAllPoints()
-      if s.number then
-        d.text:SetPoint("CENTER", d.dot, "CENTER", 0, 0)
-      elseif s.boss then
-        local right = false
-        for _, p in ipairs(plan.spots) do
-          local px, py = at(p)
-          if math.abs(py - y) < 16 and px > x and px - x < 90 then right = true end
-        end
-        d.text:SetPoint(right and "RIGHT" or "LEFT", d.dot, right and "LEFT" or "RIGHT", right and -4 or 4, 0)
-      elseif s.y < 0 and y < -16 then
-        d.text:SetPoint("BOTTOM", d.dot, "TOP", 0, 2)
-      else
-        d.text:SetPoint("TOP", d.dot, "BOTTOM", 0, -2)
-      end
+      d.dot:SetPoint("CENTER", over, "TOPLEFT", x, y)
+      d.count:SetText(s.count and tostring(s.count) or "")
+      -- A name goes where it covers no marker and no other name, away from the
+      -- middle if it can.
       d.text:SetText(tostring(s.label))
-      d.dot:Show()
-      d.text:Show()
+      if s.label ~= "" then
+        local ok, long = pcall(d.text.GetStringWidth, d.text)
+        long = ok and tonumber(long) or #tostring(s.label) * 7
+        local half, best, least = size / 2 + 5, nil, nil
+        for order, side in ipairs(s.y < 0 and { "above", "below", "right", "left" } or { "below", "above", "right", "left" }) do
+          local lx = side == "right" and x + half or side == "left" and x - half - long or x - long / 2
+          local ly = side == "above" and y + half + 14 or side == "below" and y - half or y + 7
+          local bad = order * 3
+          local function covers(ax, ay, bx, by)
+            local w, h = math.min(lx + long, bx) - math.max(lx, ax), math.min(ly, ay) - math.max(ly - 14, by)
+            if w > 0 and h > 0 then bad = bad + 40 + w * h end
+          end
+          for _, p in ipairs(all) do
+            if p ~= s then
+              local px, py = at(p)
+              local r = p.boss and 19 or p.ghost and 7 or 15
+              covers(px - r, py + r, px + r, py - r)
+            end
+          end
+          for _, n in ipairs(names) do covers(n[1], n[2], n[3], n[4]) end
+          if lx < 6 or lx + long > width - 6 or ly > -top + 16 or ly - 14 < -height + 4 then bad = bad + 5000 end
+          if not least or bad < least then best, least = { side, lx, ly, lx + long, ly - 14 }, bad end
+        end
+        names[#names + 1] = { best[2], best[3], best[4], best[5] }
+        d.text:ClearAllPoints()
+        d.text:SetPoint("TOPLEFT", over, "TOPLEFT", best[2], best[3])
+      end
+      if s.here or s.own or s.moved then d.text:SetTextColor(1, 0.68, 0.32) else d.text:SetTextColor(WHITE[1], WHITE[2], WHITE[3]) end
+      for _, part in ipairs({ d.dark, d.dot, d.text, d.count }) do part:Show() end
     end
     for i = #all + 1, #self.dots do
-      self.dots[i].dot:Hide()
-      self.dots[i].text:Hide()
+      local d = self.dots[i]
+      for _, part in ipairs({ d.dark, d.dot, d.core, d.text, d.count }) do part:Hide() end
     end
   end
   return m
@@ -680,24 +827,133 @@ local function classColor(class)
 end
 
 -- The leader's window ------------------------------------------------------------
+-- The map on the left with the fight's moments under it, the jobs on the right.
+-- A click on a moment shows who stands where and who has something to do then.
+
+local WIDTH, HEIGHT, LEFT = 1000, 640, 640       -- LEFT: the width of the map
+local MAP, STEPS, FOOT = 450, 52, 34             -- heights: the map, the moments, the status line
+local RIGHT = WIDTH - LEFT
+local PLANS = 12                                 -- saved plans shown at once
 
 function UI:Build()
   if self.main then return self.main end
-  local f = window("WowCoachPlanWindow", 820, 560)
+  local f = window("WowCoachPlanWindow", WIDTH, HEIGHT)
   self.main = f
-  f.title = words(f, "GameFontNormalLarge", WHITE)
-  f.title:SetPoint("TOPLEFT", 18, -16)
-  f.sub = words(f, "GameFontHighlightSmall", GREY)
-  f.sub:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -4)
 
-  f.paste = CreateFrame("EditBox", nil, f)
-  f.paste:SetSize(784, 26)
-  f.paste:SetPoint("BOTTOMLEFT", 18, 82)
+  f.map = map(f, LEFT, MAP, 78, 26)
+  f.map:SetPoint("TOPLEFT")
+  local head = CreateFrame("Frame", nil, f)
+  head:SetPoint("TOPLEFT")
+  head:SetSize(LEFT, 92)
+  local dark = shade(head, "VERTICAL", 0, 0.94)
+  dark:SetAllPoints(head)
+  f.title = words(head, "GameFontHighlight", WHITE, 26)
+  f.title:SetPoint("TOPLEFT", 22, -18)
+  f.title:SetWidth(LEFT - 160)
+  f.title:SetWordWrap(false)
+  f.place = words(head, "GameFontHighlight", { 0.74, 0.72, 0.68 }, 13)
+  f.place:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 1, -4)
+
+  -- The moments of the fight, left to right.
+  f.steps = CreateFrame("Frame", nil, f)
+  f.steps:SetPoint("TOPLEFT", 0, -MAP)
+  f.steps:SetSize(LEFT, STEPS)
+  box(f.steps, PANEL[1], PANEL[2], PANEL[3])
+  edges(f.steps, "TB")
+  f.steps.cells = {}
+  f.now = words(f, "GameFontHighlight", WHITE, 15)
+  f.now:SetPoint("TOPLEFT", 22, -MAP - STEPS - 13)
+  f.now:SetWidth(LEFT - 44)
+  f.now:SetWordWrap(false)
+  f.mapNote = words(f, "GameFontHighlight", { 0.72, 0.73, 0.76 }, 13)
+  f.mapNote:SetPoint("TOPLEFT", f.now, "BOTTOMLEFT", 0, -6)
+  f.mapNote:SetWidth(LEFT - 44)
+
+  -- The jobs.
+  local side = CreateFrame("Frame", nil, f)
+  side:SetPoint("TOPRIGHT")
+  side:SetSize(RIGHT, HEIGHT - FOOT)
+  box(side, PANEL[1], PANEL[2], PANEL[3])
+  edges(side, "L")
+  f.side = side
+  f.head = words(side, "GameFontHighlight", WHITE, 15)
+  f.head:SetPoint("TOPLEFT", 18, -20)
+  f.sub = words(side, "GameFontHighlight", GREY, 12)
+  f.sub:SetPoint("TOPLEFT", f.head, "BOTTOMLEFT", 0, -5)
+  f.sub:SetWidth(RIGHT - 36)
+  f.rows, f.from = {}, 0
+  f.more = words(side, "GameFontHighlight", GREY, 12)
+  f.more:SetPoint("BOTTOMLEFT", 18, 104)
+  side:EnableMouseWheel(true)
+  side:SetScript("OnMouseWheel", safe(function(_, delta)
+    f.from = f.from - delta
+    self:Refresh()
+  end))
+  f.send = button(side, "Show everyone their job", RIGHT - 36, true, function() self:Send() end)
+  f.send:SetPoint("BOTTOMLEFT", 18, 54)
+  f.post = button(side, "Post in raid chat", (RIGHT - 44) / 2, false, function() self:Post() end)
+  f.post:SetPoint("BOTTOMLEFT", 18, 18)
+  f.own = button(side, "My own card", (RIGHT - 44) / 2, false, function() self:ShowDraft() end)
+  f.own:SetPoint("BOTTOMRIGHT", -18, 18)
+
+  local foot = CreateFrame("Frame", nil, f)
+  foot:SetPoint("BOTTOMLEFT")
+  foot:SetSize(WIDTH, FOOT)
+  box(foot, INK[1], INK[2], INK[3])
+  edges(foot, "T")
+  foot:SetFrameLevel((f:GetFrameLevel() or 1) + 25)
+  f.status = words(foot, "GameFontHighlight", { 0.78, 0.78, 0.8 }, 12)
+  f.status:SetPoint("LEFT", 22, 0)
+  f.status:SetWidth(WIDTH - 44)
+  f.status:SetWordWrap(false)
+
+  self:BuildPlans(f)
+  f.change = button(head, "Plans", 84, false, function() self:ShowPlans(not f.plans:IsShown()) end)
+  f.change:SetPoint("TOPRIGHT", -18, -20)
+
+  -- The list of people that opens beside a seat.
+  f.people = CreateFrame("Frame", nil, f)
+  f.people:SetFrameStrata("FULLSCREEN_DIALOG")
+  f.people:SetClampedToScreen(true)
+  f.people:EnableMouse(true)
+  box(f.people, RAISED[1], RAISED[2], RAISED[3])
+  edges(f.people)
+  f.people.buttons = {}
+  f.people:Hide()
+  finish(f)
+  return f
+end
+
+-- Every plan that was opened, one per boss: next week it is one click.
+function UI:BuildPlans(f)
+  local p = CreateFrame("Frame", nil, f)
+  p:SetPoint("TOPLEFT")
+  p:SetSize(WIDTH, HEIGHT - FOOT)
+  p:SetFrameLevel((f:GetFrameLevel() or 1) + 20)
+  p:EnableMouse(true)
+  box(p, INK[1], INK[2], INK[3])
+  f.plans = p
+  local title = words(p, "GameFontHighlight", WHITE, 26)
+  title:SetPoint("TOPLEFT", 40, -34)
+  title:SetText("Raid plans")
+  local how = words(p, "GameFontHighlight", { 0.72, 0.73, 0.76 }, 13)
+  how:SetPoint("TOPLEFT", 41, -72)
+  how:SetText("Copy a plan on forever.wowcoach.gg and paste it here. It stays in this list for your next raid.")
+
+  f.paste = CreateFrame("EditBox", nil, p)
+  f.paste:SetSize(WIDTH - 80, 40)
+  f.paste:SetPoint("TOPLEFT", 40, -100)
   f.paste:SetFontObject("ChatFontNormal")
   f.paste:SetAutoFocus(false)
   f.paste:SetMaxLetters(0)
-  f.paste:SetTextInsets(8, 8, 0, 0)
-  box(f.paste, 0.09, 0.1, 0.13)
+  f.paste:SetTextInsets(14, 14, 0, 0)
+  box(f.paste, PANEL[1], PANEL[2], PANEL[3])
+  edges(f.paste, nil, { 0.5, 0.27, 0.05 })
+  f.pasteHint = words(f.paste, "GameFontHighlight", GREY, 13)
+  f.pasteHint:SetPoint("LEFT", 14, 0)
+  f.pasteHint:SetText("Click here, then Ctrl+V")
+  f.paste:SetScript("OnEditFocusGained", function() f.pasteHint:Hide() end)
+  f.paste:SetScript("OnEditFocusLost", function() f.pasteHint:Show() end)
   f.paste:SetScript("OnEscapePressed", function(edit) edit:ClearFocus() end)
   f.paste:SetScript("OnTextChanged", safe(function(edit)
     local text = edit:GetText() or ""
@@ -705,57 +961,94 @@ function UI:Build()
     local plan, problem = self:Open(text)
     edit:SetText("")
     edit:ClearFocus()
-    if plan then self:Refresh() else self:Status(problem) end
+    if plan then
+      self:ShowPlans(false)
+      self:Refresh()
+      self:Status(plan.boss .. " is ready.")
+    else self:Status(problem) end
   end))
-  f.pasteHint = words(f, "GameFontDisableSmall")
-  f.pasteHint:SetPoint("BOTTOMLEFT", f.paste, "TOPLEFT", 0, 4)
-  f.pasteHint:SetText("Paste a plan from the website here")
-
-  f.map = map(f, 280, 250)
-  f.map:SetPoint("TOPRIGHT", -18, -64)
-  -- A plan can move groups at a moment: one step for each of those.
-  f.before = button(f, "<", 28, false, function() self:Step(-1) end)
-  f.before:SetPoint("TOPLEFT", f.map, "BOTTOMLEFT", 0, -6)
-  f.next = button(f, ">", 28, false, function() self:Step(1) end)
-  f.next:SetPoint("TOPRIGHT", f.map, "BOTTOMRIGHT", 0, -6)
-  f.now = words(f, "GameFontHighlight")
-  f.now:SetPoint("TOPLEFT", f.map, "BOTTOMLEFT", 36, -13)
-  f.now:SetWidth(208)
-  f.now:SetWordWrap(false)
-  f.now:SetJustifyH("CENTER")
-  f.mapNote = words(f, "GameFontDisableSmall")
-  f.mapNote:SetPoint("TOPLEFT", f.map, "BOTTOMLEFT", 0, -42)
-  f.mapNote:SetWidth(280)
-  f.mapNote:SetText("Places to start from. Move them on the website if your raid stands elsewhere.")
-  f.rows, f.from = {}, 0
-  f.more = words(f, "GameFontDisableSmall")
-  f.more:SetPoint("TOPLEFT", 18, -64 - ROWS * 24)
-  f:EnableMouseWheel(true)
-  f:SetScript("OnMouseWheel", safe(function(_, delta)
-    f.from = f.from - delta
-    self:Refresh()
+  p.saved = words(p, "GameFontHighlight", GREY, 12)
+  p.saved:SetPoint("TOPLEFT", 41, -166)
+  p.cards, p.from = {}, 0
+  p:EnableMouseWheel(true)
+  p:SetScript("OnMouseWheel", safe(function(_, delta)
+    p.from = p.from - delta * 3
+    self:ShowPlans(true)
   end))
+  p.back = button(p, "Back to the plan", 140, false, function() self:ShowPlans(false) end)
+  p.back:SetPoint("TOPRIGHT", -46, -36)
+  p:Hide()
+end
 
-  f.send = button(f, "Show everyone their job", 200, true, function() self:Send() end)
-  f.send:SetPoint("BOTTOMLEFT", 18, 40)
-  f.post = button(f, "Post in raid chat", 150, false, function() self:Post() end)
-  f.post:SetPoint("LEFT", f.send, "RIGHT", 10, 0)
-  f.own = button(f, "My own card", 120, false, function()
-    self:ShowDraft()
-  end)
-  f.own:SetPoint("LEFT", f.post, "RIGHT", 10, 0)
-  f.status = words(f, "GameFontHighlightSmall", GREY)
-  f.status:SetPoint("BOTTOMLEFT", 18, 12)
-  f.status:SetWidth(784)
-
-  -- The list of people that opens under a seat.
-  f.people = CreateFrame("Frame", nil, f)
-  f.people:SetFrameStrata("FULLSCREEN_DIALOG")
-  f.people:EnableMouse(true)
-  box(f.people, 0.12, 0.13, 0.17)
-  f.people.buttons = {}
+function UI:ShowPlans(show)
+  local f = self:Build()
+  local p = f.plans
   f.people:Hide()
-  return f
+  if not show then
+    f.paste:ClearFocus()
+    return p:Hide()
+  end
+  local list = {}
+  for encounter, saved in pairs(db().plans) do
+    if type(saved) == "table" and type(saved.text) == "string" and type(saved.boss) == "string" then
+      list[#list + 1] = { encounter = tonumber(encounter) or 0, boss = saved.boss, text = saved.text, at = tonumber(saved.at) or 0 }
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.at ~= b.at then return a.at > b.at end
+    return a.encounter < b.encounter
+  end)
+  p.from = math.max(0, math.min(p.from, math.ceil((#list - PLANS) / 3) * 3))
+  local shown = math.min(PLANS, #list - p.from)
+  for i = 1, shown do
+    local card = p.cards[i]
+    if not card then
+      card = CreateFrame("Button", nil, p)
+      card:SetSize(298, 96)
+      card:SetPoint("TOPLEFT", 40 + ((i - 1) % 3) * 311, -190 - math.floor((i - 1) / 3) * 104)
+      box(card, PANEL[1], PANEL[2], PANEL[3])
+      card.tiles = {}
+      local over = CreateFrame("Frame", nil, card)
+      over:SetAllPoints(card)
+      over:EnableMouse(false)
+      local dark = shade(over, "VERTICAL", 0.95, 0)
+      dark:SetPoint("BOTTOMLEFT")
+      dark:SetSize(298, 76)
+      card.rim = CreateFrame("Frame", nil, over)
+      card.rim:SetAllPoints(over)
+      edges(over)
+      edges(card.rim, nil, ORANGE)
+      card.rim:Hide()
+      card:SetScript("OnEnter", function() card.rim:Show() end)
+      card:SetScript("OnLeave", function() card.rim:SetShown(card.on) end)
+      card.boss = words(over, "GameFontHighlight", WHITE, 15)
+      card.boss:SetPoint("BOTTOMLEFT", 14, 27)
+      card.boss:SetWidth(270)
+      card.boss:SetWordWrap(false)
+      card.where = words(over, "GameFontHighlight", { 0.72, 0.73, 0.76 }, 12)
+      card.where:SetPoint("BOTTOMLEFT", 14, 10)
+      p.cards[i] = card
+    end
+    local saved = list[i + p.from]
+    local now = self.plan and self.plan.encounter == saved.encounter
+    card.boss:SetText(saved.boss)
+    card.on = now or false
+    card.rim:SetShown(card.on)
+    picture(card, card.tiles, saved.encounter, -298 / 2.4 / 2, -96 / 2.4 / 2, 298, 96, 2.4)
+    card.where:SetText((ns.PlanMaps and ns.PlanMaps.PlaceName(saved.encounter) or "Raid") .. (now and ", open now" or ""))
+    card:SetScript("OnClick", safe(function()
+      local plan, problem = self:Open(saved.text)
+      if not plan then return self:Status(problem) end
+      self:ShowPlans(false)
+      self:Refresh()
+      self:ShowHave()
+    end))
+    card:Show()
+  end
+  for i = shown + 1, #p.cards do p.cards[i]:Hide() end
+  p.saved:SetText(#list > 0 and "Your plans, last opened first" .. (#list > PLANS and string.format(". %d to %d of %d, scroll for the rest", p.from + 1, p.from + shown, #list) or "") or "")
+  p.back:SetShown(self.plan ~= nil)
+  p:Show()
 end
 
 -- Nothing is said during a fight: the last word comes after it.
@@ -787,14 +1080,20 @@ function UI:ShowPeople(seat, row)
     local b = p.buttons[i]
     if not b then
       b = CreateFrame("Button", nil, p)
-      b:SetSize(170, 20)
-      b.text = words(b, "GameFontHighlightSmall")
+      b:SetSize(210, 22)
+      b.back = box(b, 0.17, 0.175, 0.2)
+      b.back:SetAlpha(0)
+      b:SetScript("OnEnter", function() b.back:SetAlpha(1) end)
+      b:SetScript("OnLeave", function() b.back:SetAlpha(0) end)
+      b.text = words(b, "GameFontHighlight", nil, 13)
       b.text:SetPoint("LEFT", 8, 0)
+      b.text:SetWidth(200)
+      b.text:SetWordWrap(false)
       p.buttons[i] = b
     end
     local now = Plan.SeatOf(self.names, person.name)
     b:ClearAllPoints()
-    b:SetPoint("TOPLEFT", 6 + math.floor((i - 1) / 20) * 172, -6 - ((i - 1) % 20) * 20)
+    b:SetPoint("TOPLEFT", 6 + math.floor((i - 1) / 20) * 212, -6 - ((i - 1) % 20) * 22)
     local can = Plan.Can(self.plan, seat, person.class)
     b.text:SetText(self:Say(person.name) .. (not can and "  can't do it" or person.offline and "  offline" or now and "  " .. Plan.SeatName(now) or ""))
     if can then b.text:SetTextColor(classColor(person.class)) else b.text:SetTextColor(GREY[1], GREY[2], GREY[3]) end
@@ -805,21 +1104,16 @@ function UI:ShowPeople(seat, row)
     b:Show()
   end
   for i = #list + 1, #p.buttons do p.buttons[i]:Hide() end
-  p:SetSize(12 + 172 * math.max(1, math.ceil(#list / 20)), 12 + 20 * math.min(20, math.max(1, #list)))
+  p:SetSize(12 + 212 * math.max(1, math.ceil(#list / 20)), 12 + 22 * math.min(20, math.max(1, #list)))
   p:ClearAllPoints()
-  p:SetPoint("TOPLEFT", row, "TOPRIGHT", 4, 0)
+  p:SetPoint("TOPRIGHT", row, "TOPLEFT", -6, 0)
   p:Show()
 end
 
--- What the leader's map can show: the usual places, then every moment at which
--- somebody stands elsewhere.
+-- What the leader's map can show: the usual places, then every moment.
 function UI:Views()
   local out = { false }
-  for _, moment in ipairs(self.plan.moments) do
-    local moved = next(moment.moves) ~= nil
-    for _, job in ipairs(self.plan.jobs) do moved = moved or job.at and job.moment == moment end
-    if moved then out[#out + 1] = moment end
-  end
+  for _, moment in ipairs(self.plan.moments) do out[#out + 1] = moment end
   return out
 end
 
@@ -829,32 +1123,96 @@ function UI:Step(by)
   self:Refresh()
 end
 
+-- One cell for each moment. An orange dot marks a moment at which somebody moves.
+function UI:DrawSteps(views)
+  local steps = self.main.steps
+  local width = LEFT / #views
+  for i, moment in ipairs(views) do
+    local cell = steps.cells[i]
+    if not cell then
+      cell = CreateFrame("Button", nil, steps)
+      cell.back = box(cell, RAISED[1], RAISED[2], RAISED[3])
+      cell.line = cell:CreateTexture(nil, "ARTWORK")
+      cell.line:SetColorTexture(ORANGE[1], ORANGE[2], ORANGE[3])
+      cell.line:SetPoint("TOPLEFT")
+      cell.line:SetPoint("TOPRIGHT")
+      cell.line:SetHeight(2)
+      cell.text = words(cell, "GameFontHighlight", WHITE, 12)
+      cell.text:SetPoint("CENTER", 0, 0)
+      cell.text:SetJustifyH("CENTER")
+      cell.move = cell:CreateTexture(nil, "ARTWORK")
+      cell.move:SetTexture(DISC)
+      cell.move:SetVertexColor(ORANGE[1], ORANGE[2], ORANGE[3])
+      cell.move:SetSize(6, 6)
+      cell.move:SetPoint("TOPRIGHT", -5, -6)
+      cell:SetScript("OnClick", safe(function()
+        self.view = i
+        self:Refresh()
+      end))
+      cell:SetScript("OnEnter", function() cell.text:SetTextColor(WHITE[1], WHITE[2], WHITE[3]) end)
+      steps.cells[i] = cell
+    end
+    local on = i == self.view
+    local function quiet()
+      if on then cell.text:SetTextColor(WHITE[1], WHITE[2], WHITE[3]) else cell.text:SetTextColor(0.62, 0.64, 0.69) end
+    end
+    cell:SetScript("OnLeave", quiet)
+    quiet()
+    cell:SetSize(width, STEPS)
+    cell:ClearAllPoints()
+    cell:SetPoint("TOPLEFT", (i - 1) * width, 0)
+    cell.text:SetWidth(width - 14)
+    cell.text:SetText(moment and moment.title or "Setup")
+    cell.back:SetShown(on)
+    cell.line:SetShown(on)
+    local moved = moment and next(moment.moves) ~= nil or false
+    for _, job in ipairs(self.plan.jobs) do moved = moved or moment and job.at ~= nil and job.moment == moment end
+    cell.move:SetShown(moved)
+    cell:Show()
+  end
+  for i = #views + 1, #steps.cells do steps.cells[i]:Hide() end
+end
+
+local function rowTip(row)
+  if not GameTooltip or not row.jobs then return end
+  GameTooltip:SetOwner(row, "ANCHOR_LEFT")
+  GameTooltip:AddLine(row.seatName)
+  for _, job in ipairs(row.jobs) do
+    GameTooltip:AddLine(job.moment.title .. ": " .. job.label .. (job.hint ~= "" and ". " .. job.hint or ""), 1, 1, 1, true)
+  end
+  GameTooltip:AddLine("Click to choose somebody", ORANGE[1], ORANGE[2], ORANGE[3])
+  GameTooltip:Show()
+end
+
 function UI:Refresh()
   local f = self:Build()
   f.people:Hide()
   local plan = self.plan
-  if not plan then
-    f.title:SetText("Raid plan")
-    f.sub:SetText("Make a plan on the website, copy it, and paste it below.")
-    for _, part in ipairs({ f.map, f.before, f.next, f.now, f.mapNote }) do part:Hide() end
-    for _, row in ipairs(f.rows) do row:Hide() end
-    return
-  end
+  if not plan then return self:ShowPlans(true) end
   f.title:SetText(plan.boss)
-  local seats = Plan.Seats(plan)
-  f.sub:SetText(#seats == 0 and "Nobody needs a job of their own for this boss. Everybody gets the places and the plan."
-    or string.format("%d in the group. %d jobs need a name. Click a name to change it.", #self.raid, #seats))
+  f.place:SetText(ns.PlanMaps and ns.PlanMaps.PlaceName(plan.encounter) or "Raid plan")
+  local seats, open = Plan.Seats(plan), 0
+  for _, seat in ipairs(seats) do if not self.names[seat] then open = open + 1 end end
+  f.head:SetText(#seats == 0 and "Nobody needs a job of their own" or open == 0 and "Every job has somebody" or string.format("%d of %d jobs still open", open, #seats))
+  f.sub:SetText(string.format("%d in the group", #self.raid) .. (#seats > 0 and ". Click a job to choose somebody." or ". Everybody gets the places and the plan."))
   f.send.label:SetText(#seats == 0 and "Show everyone the plan" or self:Behind() and "Send the changes" or "Show everyone their job")
-  if self.viewed ~= plan then self.viewed, self.view = plan, 1 end
+  if self.viewed ~= plan then self.viewed, self.view, f.from = plan, 1, 0 end
   local views = self:Views()
   local moment = views[self.view] or nil
+  self:DrawSteps(views)
   f.map:Show()
   -- Without the picture the list of names still works.
   local drawn = pcall(f.map.Draw, f.map, plan, nil, moment)
   f.map:SetShown(drawn)
-  f.mapNote:SetShown(drawn)
-  for _, part in ipairs({ f.before, f.next, f.now }) do part:SetShown(drawn and #views > 1) end
-  f.now:SetText(moment and moment.title or "The usual places")
+  f.now:SetText(moment and moment.title .. (moment.when ~= "" and "   |cff9a9ca6" .. moment.when .. "|r" or "") or "Where everybody starts")
+  local note = moment and moment.note or "Click through the moments of the fight to show who goes where and who has a job."
+  if moment then
+    for _, spot in ipairs(plan.spots) do
+      local to = moment.moves[spot]
+      if to then note = "|cffffae52" .. spot.label .. ": go " .. Plan.Away(plan, to) .. ".|r  " .. note end
+    end
+  end
+  f.mapNote:SetText(note)
   f.from = math.max(0, math.min(f.from, #seats - ROWS))
   f.more:SetText(#seats > ROWS and string.format("%d to %d of %d. Scroll for the rest.", f.from + 1, f.from + ROWS, #seats) or "")
   local shown = math.min(ROWS, #seats)
@@ -862,30 +1220,47 @@ function UI:Refresh()
     local seat = seats[i + f.from]
     local row = f.rows[i]
     if not row then
-      row = CreateFrame("Button", nil, f)
-      row:SetSize(490, 22)
-      row:SetPoint("TOPLEFT", 18, -64 - (i - 1) * 24)
-      box(row, 0.09, 0.1, 0.13)
-      row.seat = words(row, "GameFontHighlightSmall")
-      row.seat:SetPoint("LEFT", 8, 0)
-      row.name = words(row, "GameFontHighlight")
-      row.name:SetPoint("LEFT", 74, 0)
-      row.name:SetWidth(156)
+      row = CreateFrame("Button", nil, f.side)
+      row:SetSize(RIGHT - 1, 47)
+      row:SetPoint("TOPLEFT", 1, -72 - (i - 1) * 48)
+      row.back = box(row, RAISED[1], RAISED[2], RAISED[3])
+      row.back:SetAlpha(0)
+      edges(row, "B", { 0.11, 0.115, 0.13 })
+      row.bar = row:CreateTexture(nil, "ARTWORK")
+      row.bar:SetSize(3, 27)
+      row.bar:SetPoint("LEFT", 17, 0)
+      row.name = words(row, "GameFontHighlight", nil, 15)
+      row.name:SetPoint("TOPLEFT", 30, -7)
+      row.name:SetWidth(RIGHT - 122)
       row.name:SetWordWrap(false)
-      row.job = words(row, "GameFontHighlightSmall", GREY)
-      row.job:SetPoint("LEFT", 236, 0)
-      row.job:SetWidth(248)
+      row.seat = words(row, "GameFontHighlight", nil, 12)
+      row.seat:SetPoint("TOPRIGHT", -18, -9)
+      row.job = words(row, "GameFontHighlight", GREY, 12)
+      row.job:SetPoint("TOPLEFT", 30, -27)
+      row.job:SetWidth(RIGHT - 50)
       row.job:SetWordWrap(false)
+      row:SetScript("OnEnter", safe(function() row.back:SetAlpha(1) rowTip(row) end))
+      row:SetScript("OnLeave", function() row.back:SetAlpha(0) if GameTooltip then GameTooltip:Hide() end end)
       f.rows[i] = row
     end
     local color, name = ROLE_COLOR[seat:sub(1, 1)], self.names[seat]
-    local person, labels = name and self:Person(name), {}
-    for _, job in ipairs(Plan.JobsOf(plan, seat)) do labels[#labels + 1] = job.label end
+    local person, labels, busy = name and self:Person(name), {}, not moment
+    row.jobs, row.seatName = Plan.JobsOf(plan, seat), Plan.SeatName(seat)
+    for _, job in ipairs(row.jobs) do
+      if job.moment == moment then busy = true end
+    end
+    for _, job in ipairs(row.jobs) do
+      if not moment or not busy or job.moment == moment then labels[#labels + 1] = job.label end
+    end
+    row.bar:SetColorTexture(color[1], color[2], color[3])
     row.seat:SetText(Plan.SeatName(seat))
     row.seat:SetTextColor(color[1], color[2], color[3])
     row.name:SetText(not name and "Nobody yet" or self:Say(name) .. (person and person.offline and " (offline)" or person and person.guess and " ?" or ""))
-    if person and not person.offline then row.name:SetTextColor(classColor(person.class)) else row.name:SetTextColor(1, 0.4, 0.3) end
+    if person and not person.offline then row.name:SetTextColor(classColor(person.class)) else row.name:SetTextColor(1, 0.52, 0.4) end
     row.job:SetText(table.concat(labels, ", "))
+    if moment and busy then row.job:SetTextColor(WHITE[1], WHITE[2], WHITE[3]) else row.job:SetTextColor(GREY[1], GREY[2], GREY[3]) end
+    -- Who has nothing to do at this moment steps back.
+    row:SetAlpha(busy and 1 or 0.38)
     row:SetScript("OnClick", safe(function() self:ShowPeople(seat, row) end))
     row:Show()
   end
@@ -905,6 +1280,8 @@ function UI:Show()
   end
   self:RaidChanged()
   self:Refresh()
+  self:ShowPlans(not self.plan)
+  self:Status("")
   if not self.sending and not self:Behind() then self:ShowHave() end
   if self.deaf then self:Status("The game didn't let WowCoach use its message channel, so sending won't work. Turn off an addon you don't need and reload.") end
 end
@@ -937,7 +1314,7 @@ function UI:CardLines(plan, names, name)
   end
   local own = #lines
   for _, moment in ipairs(plan.moments) do
-    if moment.note ~= "" then lines[#lines + 1] = "|cff9aa0b0" .. moment.title .. "|r  " .. moment.note end
+    if moment.note ~= "" then lines[#lines + 1] = "|cff9a9ca6" .. moment.title .. "|r  |cffc6c8ce" .. moment.note .. "|r" end
   end
   return lines, seat, spot, own, moves
 end
@@ -947,22 +1324,28 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   local key = check and "checkCard" or "card"
   local c = self[key]
   if not c then
-    c = window(check and "WowCoachPlanCheck" or "WowCoachPlanCard", 380, 330)
-    c.boss = words(c, "GameFontHighlightSmall", GREY)
-    c.boss:SetPoint("TOPLEFT", 18, -16)
-    c.you = words(c, "GameFontNormalLarge", ORANGE)
-    c.you:SetPoint("TOPLEFT", c.boss, "BOTTOMLEFT", 0, -4)
-    c.map = map(c, 344, 150)
-    c.map:SetPoint("TOPLEFT", 18, -62)
-    c.jobs = words(c, "GameFontHighlight", WHITE)
-    c.jobs:SetPoint("TOPLEFT", c.map, "BOTTOMLEFT", 0, -10)
-    c.jobs:SetWidth(344)
-    c.jobs:SetSpacing(4)
-    c.ok = button(c, "Got it", 100, true, function()
+    c = window(check and "WowCoachPlanCheck" or "WowCoachPlanCard", 420, 420)
+    c.map = map(c, 420, 230, 76, 30, true)
+    c.map:SetPoint("TOPLEFT")
+    local head = CreateFrame("Frame", nil, c)
+    head:SetPoint("TOPLEFT")
+    head:SetSize(420, 74)
+    shade(head, "VERTICAL", 0, 0.94):SetAllPoints(head)
+    c.boss = words(head, "GameFontHighlight", { 0.74, 0.72, 0.68 }, 13)
+    c.boss:SetPoint("TOPLEFT", 18, -14)
+    c.boss:SetWidth(350)
+    c.boss:SetWordWrap(false)
+    c.you = words(head, "GameFontHighlight", { 1, 0.68, 0.32 }, 20)
+    c.you:SetPoint("TOPLEFT", c.boss, "BOTTOMLEFT", 0, -3)
+    c.jobs = words(c, "GameFontHighlight", WHITE, 14)
+    c.jobs:SetWidth(384)
+    c.jobs:SetSpacing(5)
+    c.ok = button(c, "Got it", 120, true, function()
       c:Hide()
       if c.planId then answer("R", c.planId) end
     end)
-    c.ok:SetPoint("BOTTOMRIGHT", -18, 14)
+    c.ok:SetPoint("BOTTOMRIGHT", -18, 16)
+    finish(c)
     self[key] = c
   end
   c.planId, c.draft = id or false, draft or false
@@ -975,8 +1358,8 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   local drawn = pcall(c.map.Draw, c.map, plan, spot, nil, moves)
   c.map:SetShown(drawn)
   c.jobs:ClearAllPoints()
-  if drawn then c.jobs:SetPoint("TOPLEFT", c.map, "BOTTOMLEFT", 0, -10) else c.jobs:SetPoint("TOPLEFT", 18, -62) end
-  local above = drawn and 272 or 112
+  c.jobs:SetPoint("TOPLEFT", 18, drawn and -246 or -74)
+  local above = drawn and 318 or 146
   local function tall(n)
     local ok, height = pcall(c.jobs.GetStringHeight, c.jobs)
     return ok and tonumber(height) or n * 34
@@ -985,7 +1368,7 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   -- for the screen, the raid's notes go first and your own jobs always stay.
   local count, height = #lines, 0
   repeat
-    c.jobs:SetText(table.concat(lines, "\n", 1, count) .. (count < #lines and "\nThe rest is in raid chat." or ""))
+    c.jobs:SetText(table.concat(lines, "\n", 1, math.min(own, count)) .. (count > own and "\n\n" .. table.concat(lines, "\n", own + 1, count) or "") .. (count < #lines and "\nThe rest is in raid chat." or ""))
     height = above + math.max(36, tall(count))
     count = count - 1
   until height <= CARD or count < own

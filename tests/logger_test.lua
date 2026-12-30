@@ -1350,7 +1350,7 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
     local file = line:match("^([%w]+%.lua)%s*$")
     if file then files[#files + 1] = file end
   end
-  assert(table.concat(files, " ") == "Core.lua Options.lua Plan.lua PlanWindow.lua", table.concat(files, " "))
+  assert(table.concat(files, " ") == "Core.lua Options.lua Plan.lua PlanMaps.lua PlanWindow.lua", table.concat(files, " "))
   for i = 3, #files do assert(loadfile(ADDON_DIR .. files[i]))("WowCoachLogger", ns) end
 
   local dot = WCL.minimapDot
@@ -1363,6 +1363,16 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   assert(not ns.PlanUI.plan, "a damaged plan is refused")
   main.paste:SetText(text); main.paste.scripts.OnTextChanged(main.paste)
   assert(ns.PlanUI.plan and ns.PlanUI.plan.boss == "Test Boss" and WowCoachPlanDB.text == text)
+  assert(not main.plans.shown, "a good plan closes the list")
+  assert(WowCoachPlanDB.plans["1"].text == text and WowCoachPlanDB.plans["1"].boss == "Test Boss", "kept for next week")
+  -- Next week: one click on the saved plan opens it again.
+  ns.PlanUI.plan = nil
+  ns.PlanUI:ShowPlans(true)
+  main.plans.cards[1].scripts.OnClick()
+  assert(ns.PlanUI.plan.text == text and not main.plans.shown)
+  -- The second moment moves the group.
+  main.steps.cells[3].scripts.OnClick()
+  assert(main.now:GetText():find("Move", 1, true) and main.mapNote:GetText():find("Group: go about 15 yards", 1, true), main.mapNote:GetText())
   dot.scripts.OnClick(dot, "LeftButton")
   assert(not main.shown, "a second click closes it")
   assert(not world.logging)
@@ -1416,6 +1426,31 @@ test("Forever keeps the planner: a click opens it and Shift-click records", func
   WCL:ShowDotTooltip()
   assert(table.concat(lines, "|"):find("|Click: raid plan|Shift-click to start or stop recording.", 1, true))
   SlashCmdList.WOWCOACHLOGGER("help"); assert(chatHas("/wowcoach plan"))
+end)
+
+test("every boss has the game's picture under the plan, in the right place", function()
+  local ns = {}
+  assert(loadfile(ADDON_DIR .. "PlanMaps.lua"))("WowCoachLogger", ns)
+  local Maps, count = ns.PlanMaps, 0
+  for encounter in pairs(Maps.bosses) do
+    count = count + 1
+    -- About what the leader's window shows of a large room.
+    local pieces, light = Maps.Pieces(encounter, -80, -55, 80, 55)
+    assert(pieces and light > 0.3 and light < 0.9, "no picture for " .. encounter)
+    assert(Maps.PlaceName(encounter))
+    local covered = 0
+    for _, p in ipairs(pieces) do
+      covered = covered + p[4] * p[5]
+      for i = 6, 9 do assert(p[i] >= 0 and p[i] <= 1, "outside the file at " .. encounter) end
+    end
+    assert(covered > 0.9 * 160 * 110)
+  end
+  assert(count == 22, count)
+  -- Council of Thorns: tile 22,41 begins 309.33 yards west and 249.01 north of the plan's middle.
+  local p = Maps.Pieces(3347, -10, -10, 10, 10)[1]
+  assert(p[1] == 7268900 and math.abs(p[6] - 299.33 / 533.3333) < 0.0001 and math.abs(p[8] - 239.01 / 533.3333) < 0.0001)
+  assert(not Maps.Pieces(1, -10, -10, 10, 10) and not Maps.PlaceName(1), "an unknown boss keeps the outline")
+  assert(not Maps.Pieces(1084, 900, 900, 1000, 1000), "outside the picture keeps the outline")
 end)
 
 local failed = 0

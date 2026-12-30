@@ -16,4 +16,5 @@
 Core.lua
 Options.lua
 Plan.lua
+PlanMaps.lua
 PlanWindow.lua
