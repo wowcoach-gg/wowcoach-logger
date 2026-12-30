@@ -33,6 +33,7 @@ Plan.MAX_WORDS = 40         -- bytes of one word on the map
 Plan.MAX_PARTS = 40
 Plan.PART_SIZE = 220        -- the game takes 255 bytes in one message
 Plan.CHAT_SIZE = 240
+Plan.MAX_LINES = 40         -- lines in raid chat; a real plan has about 10 to 20
 Plan.WAIT = 60              -- seconds to wait for the next piece of a plan
 
 -- The classes a job may name, for "remove the curses" and the like.
@@ -97,6 +98,13 @@ function Plan.Check(s)
     b = (b + a) % 65521
   end
   return string.format("%04x%04x", b, a)
+end
+
+-- Who sent a plan, as eight signs. Unlike Check it tells short names apart.
+function Plan.Mark(s)
+  local h = 5381
+  for i = 1, #s do h = (h * 65599 + s:byte(i)) % 4294967296 end
+  return string.format("%04x%04x", math.floor(h / 65536), h % 65536)
 end
 
 local function number(s, limit)
@@ -170,7 +178,7 @@ function Plan.Read(text)
     return nil, "Part of the plan is missing. Copy it again."
   end
   local BROKEN = "This plan has a mistake in it. Copy it again from the raid plan page."
-  local plan = { text = text, encounter = number(f[2], 1e7), boss = unescape(f[4]), counts = {}, spots = {}, floor = {}, enemies = {}, home = {}, moments = {}, jobs = {} }
+  local plan = { text = text, encounter = f[2]:match("^[1-9]%d?%d?%d?%d?%d?%d?$") and tonumber(f[2]), boss = unescape(f[4]), counts = {}, spots = {}, floor = {}, enemies = {}, home = {}, moments = {}, jobs = {} }
   local spots, floor, moments, jobs = rows(f[6]), rows(f[7]), rows(f[8]), rows(f[9])
   if not plan.encounter or not short(plan.boss, Plan.MAX_LABEL) or #spots < 1 or #spots > Plan.MAX_SPOTS
     or #moments < 1 or #moments > Plan.MAX_MOMENTS or #jobs > Plan.MAX_JOBS or #floor > Plan.MAX_FLOOR then return nil, BROKEN end
@@ -346,8 +354,8 @@ function Plan.Fill(plan, raid, now, last)
       if Plan.Fits(plan, seat, person.role) and Plan.Can(plan, seat, person.class) then able[seat] = able[seat] + 1 end
     end
   end
-  local place = {}
-  for i, seat in ipairs(seats) do place[seat] = i end
+  local place, kept = {}, {}
+  for i, seat in ipairs(seats) do place[seat], kept[seat] = i, out[seat] ~= nil end
   table.sort(order, function(a, b)
     if able[a] ~= able[b] then return able[a] < able[b] end
     return place[a] < place[b]
@@ -363,7 +371,28 @@ function Plan.Fill(plan, raid, now, last)
       end
     end
   end
+  -- Still empty: somebody we just seated may be the only one who can do it,
+  -- while another person can do theirs. Nobody the leader chose moves.
+  for _, empty in ipairs(order) do
+    for _, seat in ipairs(out[empty] and {} or order) do
+      local name = not kept[seat] and out[seat]
+      if name and Plan.Fits(plan, empty, here[name].role) and Plan.Can(plan, empty, here[name].class) then
+        out[seat] = nil
+        for _, person in ipairs(raid) do take(seat, person.name) end
+        if out[seat] then out[empty] = name break end
+        out[seat] = name
+      end
+    end
+  end
   return out
+end
+
+-- A role that every job of the seat allows, or nil.
+function Plan.RoleFor(plan, seat)
+  if not Plan.IsOpen(seat) then return seat:sub(1, 1) end
+  for _, role in ipairs(Plan.ROLES) do
+    if Plan.Fits(plan, seat, role) then return role end
+  end
 end
 
 -- The leader's own pick wins over ours, unless the person's class can't do the
@@ -383,7 +412,9 @@ function Plan.Put(plan, raid, names, seat, name)
   local can, job = Plan.Can(plan, seat, picked.class)
   if not can then return out, job end
   if not Plan.Fits(plan, seat, picked.role) then
-    picked.role = Plan.IsOpen(seat) and Plan.JobsOf(plan, seat)[1].roles:sub(1, 1) or seat:sub(1, 1)
+    local role = Plan.RoleFor(plan, seat)
+    if not role then return out, Plan.JobsOf(plan, seat)[1] end
+    picked.role = role
   end
   out[seat] = name
   if old then out[old] = other and Plan.Fits(plan, old, other.role) and Plan.Can(plan, old, other.class) and was or nil end
@@ -779,23 +810,31 @@ end
 -- whoever sends on purpose is never overruled by an older one.
 function Plan.NewId(count, now, sender, seen)
   local last = tonumber(tostring(seen or ""):match("(%d%d%d%d%d%d%d%d%d%d)%x%x%x%x%x%x%x%x$"))
-  return string.format("%d%010d%s", count, math.max(now, last and last + 1 or 0), Plan.Check(sender))
+  return string.format("%d%010d%s", count, math.max(now, last and last + 1 or 0), Plan.Mark(sender))
+end
+
+-- An id only its own addon would write: the time in it isn't in the future, or
+-- nobody could ever send a later plan. A few minutes are for clocks that differ.
+function Plan.GoodId(id, now)
+  local at = tostring(id or ""):match("^%d%d?%d?%d?(%d%d%d%d%d%d%d%d%d%d)%x%x%x%x%x%x%x%x$")
+  return at ~= nil and tonumber(at) <= now + 300
 end
 
 -- Does a plan that just came in replace the one we have? Everybody ends with
 -- the same one, whatever arrived first, because this is one fixed order: the
 -- later plan counts; in the same second the raid leader's; then one of the two
 -- assistants', always the same.
--- new, old: { id, rank }
+-- new, old: { id, rank, by = who sent it }
 function Plan.Replaces(new, old)
-  if new.id == old.id then return false end  -- the same plan again
+  if new.id == old.id and new.by == old.by then return false end  -- the same plan again
   local function parts(id) return tostring(id or ""):match("(%d%d%d%d%d%d%d%d%d%d)(%x%x%x%x%x%x%x%x)$") end
   local at, by = parts(new.id)
   local was, from = parts(old.id)
   if not at or not was then return true end
   if at ~= was then return at > was end
   if new.rank ~= old.rank then return (new.rank or 0) > (old.rank or 0) end
-  return by < from
+  if by ~= from then return by < from end
+  return tostring(new.by) < tostring(old.by)
 end
 
 -- The pieces of a sender's plan that didn't come, once nothing has for a while.
@@ -812,6 +851,16 @@ end
 function Plan.Asked(waiting, sender, id, now)
   local w = waiting[sender] and waiting[sender][id]
   if w then w.asked, w.at = (w.asked or 0) + 1, now end
+end
+
+-- Is a plan on its way to us right now?
+function Plan.Coming(waiting, now)
+  for _, plans in pairs(waiting) do
+    for _, w in pairs(plans) do
+      if now - w.at <= Plan.WAIT then return true end
+    end
+  end
+  return false
 end
 
 -- Collects the pieces. Returns the plan and the names once all are here.
@@ -842,6 +891,7 @@ function Plan.Take(waiting, sender, message, now)
   w.parts[i], w.at = part, now
   if w.got < n then return end
   mine[id] = nil
+  if not next(mine) then waiting[sender] = nil end
   local f = split(table.concat(w.parts), "~")
   -- 10 or 12 fields of the plan, then the names and their check.
   if (#f ~= 12 and #f ~= 14) or Plan.Check(f[#f - 1]) ~= f[#f] then return end

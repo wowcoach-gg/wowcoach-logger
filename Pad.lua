@@ -67,8 +67,9 @@ end
 function Pad:Collect(root)
   local list, main = {}, UI.main
   local function look(f)
+    if not f:IsShown() or f.padSkip then return end
     -- The editor lies over the list of jobs.
-    if not f:IsShown() or f.padSkip or main and UI.editing and f == main.side then return end
+    if main and UI.editing and f == main.side then return look(main.editor) end
     local kind = f:GetObjectType()
     if kind == "Slider" then return end
     if f.padMap or kind == "EditBox" or (kind == "Button" or kind == "CheckButton") and f:GetScript("OnClick") and f:IsEnabled() then
@@ -210,7 +211,10 @@ end
 
 function Pad:LeaveMap()
   if not self.map then return end
-  if UI.press then UI:Release() end
+  if UI.press then
+    UI:Cancel()
+    if UI.plan and UI.main:IsShown() then UI:Refresh() end
+  end
   self.map, self.sticks = nil, {}
   UI.main.map.pad = nil
   if self.frame.EnableGamePadStick then pcall(self.frame.EnableGamePadStick, self.frame, false) end
@@ -225,10 +229,19 @@ function Pad:Turn(root, by)
   elseif root.Turn then root.Turn(by) end
 end
 
+-- Something opened over the map, or the editor closed: the buttons are not the
+-- map's any more.
+function Pad:CheckMap(root)
+  if self.map and (root ~= UI.main or not UI.editing or not self.map:IsVisible()) then self:LeaveMap() end
+end
+
 function Pad:Press(button)
   local root, back = self:Root()
+  self:CheckMap(root)
   if not root then return end
   local way = WAYS[button]
+  -- Something is being drawn or dragged: B breaks it off, nothing else counts.
+  if self.map and UI.press and not way and button ~= "PAD2" then return end
   local typed = typing()
   if typed and typed.ClearFocus then
     -- What was typed counts; A and B only end it.
@@ -239,6 +252,7 @@ function Pad:Press(button)
     local at, map = UI.main.map.pad, UI.main.map
     at[1] = math.max(4, math.min(map:GetWidth() - 4, at[1] + way[1] * STEP))
     at[2] = math.max(4, math.min(map:GetHeight() - 4, at[2] - way[2] * STEP))
+  elseif way and root.Scroll and way[2] ~= 0 and root:Scroll(-way[2]) then return
   elseif way then self:Move(root, way[1], way[2])
   elseif button == "PADLSHOULDER" then self:Turn(root, -1)
   elseif button == "PADRSHOULDER" then self:Turn(root, 1)
@@ -326,11 +340,13 @@ local function pass(on)
   if not busy() then ask(Pad.frame.SetPropagateKeyboardInput, Pad.frame, on) end
 end
 
+local function trigger() return ask(IsKeyDown, "PADLTRIGGER") or ask(IsKeyDown, "PADRTRIGGER") end
+
 function Pad:Down(button)
   local root = not busy() and self:Root()
   local way = WAYS[button]
   if not root or not way and not (self.using and OURS[button])
-    or ask(IsKeyDown, "PADLTRIGGER") or ask(IsKeyDown, "PADRTRIGGER") then return pass(true) end
+    or trigger() then return pass(true) end
   self.eaten[button] = GetTime()
   pass(false)
   local began = self.using
@@ -360,7 +376,9 @@ function Pad:Tick(dt)
     end
     if not next(self.eaten) then return self:Sleep() end
   end
+  self:CheckMap(root)
   if not root then self.using, self.held = false, nil end
+  if self.held and trigger() then self.held = nil end
   if self.using then
     local x, y = GetCursorPosition()
     if math.abs(x - self.mouse[1]) + math.abs(y - self.mouse[2]) > 3 then
@@ -451,6 +469,7 @@ function Pad:Wake()
   if not root and not waiting then return end
   f:Show()
   ask(f.EnableGamePadButton, f, true)
-  pass(true)
+  -- The press that opened the window is still ours, not the game's.
+  if not next(self.eaten) then pass(true) end
   self:Paint(root)
 end

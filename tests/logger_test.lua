@@ -1684,6 +1684,325 @@ test("every boss has the game's picture under the plan, in the right place", fun
   assert(not Maps.Pieces(1084, 900, 900, 1000, 1000), "outside the picture keeps the outline")
 end)
 
+-- The fixes from the review before the first release ------------------------------
+
+test("no answer from the game at login: nothing is decided or claimed before it says", function()
+  local WCL = load(nil, function() for i = 1, 5 do world.calls[i] = 0 end; world.logging = true end)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD", true)
+  assert(not WCL.state.startedByUs and world.starts == 0)
+  advance(20)
+  assert(world.logging and not WCL.state.startedByUs, "a log that was already running isn't ours")
+end)
+
+test("a log that ended with the last session is never talked about as if it ran", function()
+  local WCL = deadmines()
+  local saved = _G.WowCoachCharDB
+  assert(saved.startedByUs or saved.state)
+  WCL = load(_G.WowCoachDB, function() leave(); for i = 1, 5 do world.calls[i] = 0 end end, false, saved)
+  WCL.fire("PLAYER_ENTERING_WORLD", false, true)
+  assert(not chatHas("recording will stop"))
+  advance(20); assert(not WCL.state.startedByUs and not WCL.state.run and not chatHas("recording will stop"))
+end)
+
+test("a reload in the middle of the countdown goes on with what was left", function()
+  local WCL = deadmines()
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(100)
+  assert(world.logging)
+  WCL = load(_G.WowCoachDB, function() leave() end, true, _G.WowCoachCharDB)
+  WCL.fire("PLAYER_ENTERING_WORLD", false, true); advance(30)
+  assert(not world.logging, "120 seconds in all, not from the start again")
+end)
+
+test("the recap counts neither bosses nor minutes outside", function()
+  local WCL = deadmines()
+  advance(300); leave(); WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(60); WCL.fire("ENCOUNTER_END", 9, "World boss", 1, 40, 1)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(WCL.state.run.kills == 0 and WCL.state.run.away == 60)
+  advance(300)
+  assert(WCL:RecapText():find("10 min", 1, true), WCL:RecapText())
+end)
+
+test("ask mode: the log of the last dungeon doesn't run on into the next", function()
+  local WCL = deadmines()
+  WCL.db.mode = "ask"
+  enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(not world.logging)
+end)
+
+test("a rule that isn't one is dropped, a fight closes the settings", function()
+  local WCL, ns = load({ rules = { a = "never", b = 5, [3] = "auto" } })
+  assert(WCL.db.rules.b == nil and WCL.db.rules[3] == nil)
+  ns.settingsWindow = fakeFrame(); ns.settingsWindow.shown = true
+  WCL.fire("PLAYER_REGEN_DISABLED"); assert(not ns.settingsWindow.shown)
+end)
+
+local function planText(ns, body) return body .. "~" .. ns.Plan.Check(body) end
+
+test("plans: who is seated, and which plan counts", function()
+  local ns = {}
+  assert(loadfile(ADDON_DIR .. "Plan.lua"))("WowCoach", ns)
+  local P = ns.Plan
+  local now = 1700000000
+  -- Two people whose names have the same short check are still two people.
+  assert(P.Mark("Jim Moon") ~= P.Mark("Leo Moon"))
+  local jim, leo = { id = P.NewId(1, now, "Jim Moon"), rank = 1, by = "Jim Moon" }, { id = P.NewId(1, now, "Leo Moon"), rank = 1, by = "Leo Moon" }
+  assert(P.Replaces(jim, leo) ~= P.Replaces(leo, jim), "everybody picks the same one")
+  leo.id = jim.id
+  assert(P.Replaces(jim, leo) ~= P.Replaces(leo, jim), "also with one id")
+  assert(P.GoodId(jim.id, now) and P.GoodId(P.NewId(1, now + 200, "A"), now))
+  for _, id in ipairs({ "19999999999aaaaaaaa", "x", "11700000000aaaaaaa", "11700000000AAAAAAAAA" }) do assert(not P.GoodId(id, now), id) end
+  assert(not P.Read(planText(ns, "WC1~1.5~1~Boss~1.1.1.1~Boss,0,0,E;All,0,8,THMR~~Pull,0:00,,~")), "a boss is a whole number")
+  -- One of two jobs only a mage can do; the mage was seated on the free one.
+  local plan = assert(P.Read(planText(ns, "WC1~1~1~Boss~1.1.1.2~Boss,0,0,E;All,0,8,THMR~~Pull,0:00,,~1,R1,0,Any,,;1,R2,0,Sheep,,")))
+  plan.jobs[2].classes = { MAGE = true }
+  local raid = { { name = "Mage", class = "MAGE", role = "R" }, { name = "Hunter", class = "HUNTER", role = "R" } }
+  local names = P.Fill(plan, raid)
+  assert(names.R2 == "Mage" and names.R1 == "Hunter")
+  names = P.Fill(plan, raid, { R1 = "Mage" })
+  assert(names.R1 == "Mage" and not names.R2, "nobody the leader chose moves")
+  -- Three seats, and only one way to fill them all.
+  local three = assert(P.Read(planText(ns, "WC1~1~1~Boss~1.1.1.3~Boss,0,0,E;All,0,8,THMR~~Pull,0:00,,~1,R1,0,A,,,,MAG+HUN;1,R2,0,B,,,,MAG+ROG;1,R3,0,C,,,,MAG+ROG")))
+  raid[3] = { name = "Rogue", class = "ROGUE", role = "R" }
+  names = P.Fill(three, raid)
+  assert(names.R1 == "Hunter" and names.R2 and names.R3, "somebody seated by the addon makes room")
+  names = P.Fill(three, raid, { R1 = "Mage" })
+  assert(names.R1 == "Mage" and names.R2 == "Rogue" and not names.R3)
+  -- Two open jobs of one person that no role can do together: no error.
+  local open = assert(P.Read(planText(ns, "WC1~1~1~Boss~1.1.1.2~Boss,0,0,E;All,0,8,THMR~~Pull,0:00,,~1,-,0,Any,,;1,-,0,Heal,,H")))
+  assert(P.RoleFor(open, "J1") == "T" and P.RoleFor(open, "J2") == "H")
+  open.jobs[1].seat, open.jobs[1].roles = "J2", "T"
+  assert(not P.RoleFor(open, "J2"))
+  local put, cannot = P.Put(open, raid, {}, "J2", "Hunter"); assert(put and cannot)
+  -- A message box that stays empty never says that a plan is coming.
+  local waiting = {}
+  local parts = P.Pack(plan, {}, jim.id)
+  for i, part in ipairs(parts) do
+    if i < #parts then P.Take(waiting, "Jim", part, 1); assert(P.Coming(waiting, 2) and not P.Coming(waiting, 2 + P.WAIT)) end
+  end
+  assert(P.Take(waiting, "Jim", parts[#parts], 1) and not next(waiting))
+end)
+
+-- A raid of three around the player, with the game's messages in world.sent.
+local function inRaid(fn)
+  reset()
+  local keep = {}
+  local function set(key, value) keep[#keep + 1] = { key, _G[key] }; _G[key] = value end
+  local raid = { "Test Player", "Lea Der", "Rai Der" }
+  world.sent, world.grouped, world.rank, world.sendAnswer = {}, true, { 0, 2, 0 }, 0
+  set("C_ChatInfo", {
+    RegisterAddonMessagePrefix = function() return 0 end,
+    SendAddonMessage = function(_, m) if world.sendAnswer == 0 then table.insert(world.sent, m) end; return world.sendAnswer end,
+    SendChatMessage = function(m) table.insert(world.sent, "chat " .. m) end,
+    InChatMessagingLockdown = function() return world.locked or false end,
+  })
+  set("IsInGroup", function() return world.grouped end)
+  set("IsInRaid", function() return world.grouped end)
+  set("GetRaidRosterInfo", function(i) if world.grouped and raid[i] then return raid[i], world.rank[i], 1, 60, "Mage", "MAGE", "", true end end)
+  set("UnitIsUnit", function(a) return a == "raid1" end)
+  set("UnitIsGroupLeader", function() return world.rank[1] == 2 end)
+  set("UnitIsGroupAssistant", function() return world.rank[1] == 1 end)
+  set("UnitExists", function() return false end)
+  set("GetServerTime", function() return 1700000000 + world.time end)
+  set("UnitName", nil); set("UnitClass", nil)
+  local ns, events = start(16001)
+  local UI, P = ns.PlanUI, ns.Plan
+  _G.UnitName = function(unit) if unit == "player" then return "Test", "Player" end local i = tonumber(tostring(unit):match("%d+")); return i and raid[i] end
+  _G.UnitClass = function() return "Mage", "MAGE" end
+  local text = planText(ns, "WC1~1~1~Test Boss~1.1.1.2~Boss,0,0,E;Tank,0,8,T;Group,0,-14,HMR~-30,-30;30,-30;30,30;-30,30~Pull,0:00," .. ("Stand still "):rep(14) .. "ok,;Move,1:00," .. ("Go left "):rep(20) .. "ok,,3:-14:5~1,R1,3,Kick,Then rest,,;2,R1,0,Run,,,,,,20:5;1,R2,0,Watch,,")
+  local fire = function(event, ...) events.scripts.OnEvent(events, event, ...) end
+  local function count(pattern) local n = 0; for _, m in ipairs(world.sent) do if m:find(pattern) then n = n + 1 end end return n end
+  local ok, err = pcall(fn, UI, P, text, fire, count, ns)
+  for i = #keep, 1, -1 do _G[keep[i][1]] = keep[i][2] end
+  assert(ok, err)
+end
+
+test("sending: only to the group it was meant for, by who may, and repeats have a limit", function()
+  inRaid(function(UI, P, text, fire, count)
+    world.rank = { 2, 0, 0 }
+    fire("GROUP_ROSTER_UPDATE"); UI:Show(); assert(UI:Open(text)); UI:Refresh()
+    -- One piece goes out, then the game's lock holds the rest.
+    local function begin()
+      world.sent, world.locked = {}, false
+      UI:Send(); if not UI.sending then UI:Send() end
+      world.locked = true; advance(4)
+      assert(UI.sending and UI.held and count("^P:") == 1, "the game's lock is respected")
+    end
+    -- Leaving in the middle: nothing goes on into the next group.
+    begin()
+    world.grouped = false; fire("GROUP_ROSTER_UPDATE"); assert(not UI.sending and not UI.out)
+    world.locked, world.grouped = false, true
+    fire("GROUP_ROSTER_UPDATE"); advance(30); assert(count("^P:") == 1)
+    -- The same if one raid follows on the other.
+    begin()
+    fire("GROUP_LEFT", 1); assert(not UI.sending); world.locked = false
+    fire("GROUP_ROSTER_UPDATE"); advance(30); assert(count("^P:") == 1)
+    -- Demoted while it waits.
+    begin()
+    world.rank[1], world.locked = 0, false; advance(5)
+    assert(count("^P:") == 1 and not UI.sending and UI.main.status:GetText():find("Only the raid leader", 1, true), UI.main.status:GetText())
+    world.sent = {}
+    world.rank[1] = 2
+    UI:Send(); if not UI.sending then UI:Send() end
+    advance(10); local parts = #UI.mine.parts
+    assert(count("^P:") == parts, count("^P:") .. " of " .. parts)
+    -- Two who ask one after the other get one repeat.
+    advance(20)
+    UI:OnMessage("WOWCOACHPLAN", "N:" .. UI.mine.from.id .. ":1", "RAID", "Rai-Der"); advance(4)
+    assert(count("^P:") == parts + 1)
+    UI:OnMessage("WOWCOACHPLAN", "N:" .. UI.mine.from.id .. ":1", "RAID", "Lea-Der"); advance(4)
+    assert(count("^P:") == parts + 1)
+    -- One raider who asks and asks gets a few repeats, not an endless one.
+    for _ = 1, 100 do UI:OnMessage("WOWCOACHPLAN", "N:" .. UI.mine.from.id .. ":1", "RAID", "Rai-Der"); advance(6) end
+    assert(count("^P:") <= parts + 14, count("^P:"))
+    local before = count("^P:"); UI:OnMessage("WOWCOACHPLAN", "Q", "RAID", "Lea-Der"); advance(20)
+    assert(count("^P:") > before, "somebody else still gets one")
+    -- After our own reload somebody who comes late still gets it.
+    local id = UI.mine.from.id
+    UI.mine = nil; fire("PLAYER_ENTERING_WORLD", false, true)
+    assert(UI.mine and UI.mine.from.id == id and #UI.mine.parts == parts, "kept over a reload")
+    UI.mine = nil; world.rank[1] = 0; fire("PLAYER_ENTERING_WORLD", false, true); assert(not UI.mine, "not without the right to send")
+    world.rank[1] = 2; fire("GROUP_LEFT", 1); fire("PLAYER_ENTERING_WORLD", false, true); assert(not UI.mine, "nor in another group")
+  end)
+end)
+
+test("receiving: a plan from the future, a second copy, a card that isn't cut", function()
+  inRaid(function(UI, P, text, fire, count)
+    local function send(id, names, from)
+      for _, part in ipairs(P.Pack(P.Read(text), names, id)) do UI:OnMessage("WOWCOACHPLAN", part, "RAID", from or "Lea-Der") end
+    end
+    fire("GROUP_ROSTER_UPDATE")
+    send("19999999999aaaaaaaa", {}); assert(not UI.mine, "nobody can block every later plan")
+    send(P.NewId(1, GetServerTime(), "Rai Der"), {}, "Rai-Der"); assert(not UI.mine, "only who may")
+    send(P.NewId(1, GetServerTime(), "Lea Der"), { R1 = "Test Player", R2 = "Test" })
+    assert(not UI.mine, "one person in two seats")
+    -- The answer doesn't get out: the next copy of the plan is a reason to say it again.
+    world.sendAnswer = 5
+    local id = P.NewId(2, GetServerTime(), "Lea Der")
+    send(id, { R1 = "Test Player" }); advance(5)
+    assert(UI.mine and UI.card.shown and count("^G:") == 0)
+    world.sendAnswer = 0; UI.card:Hide(); advance(10)
+    send(id, { R1 = "Test Player" }); advance(5)
+    assert(count("^G:") == 1 and not UI.card.shown, "without opening the card again")
+    -- The words of the card: whole sentences, and all of them.
+    UI:ShowMine()
+    local words = UI.card.jobs:GetText()
+    assert(words:find("Kick. Then rest", 1, true) and words:find("Stand still", 1, true) and words:find("Go left", 1, true), words)
+    -- A place of your own on the map is "You"; your group is only your group.
+    local function labels(step)
+      UI.card.step = step; UI.card:Step(0)
+      local out = {}
+      for _, d in ipairs(UI.card.map.dots) do if d.text.shown and d.text:GetText() ~= "" then out[#out + 1] = d.text:GetText() end end
+      table.sort(out); return table.concat(out, "|")
+    end
+    assert(labels(1):find("You", 1, true) and not labels(1):find("Group", 1, true), labels(1))
+    assert(labels(2):find("Group", 1, true) and labels(2):find("You", 1, true) and not labels(2):find("Run", 1, true), labels(2))
+    -- Many words: the card stops growing and scrolls.
+    UI.card.jobs.GetStringHeight = function() return 900 end
+    UI:ShowMine()
+    local card = UI.card
+    assert(card.height == 640 and card.over > 0 and card.more.shown)
+    for _ = 1, 40 do card:Scroll(1) end
+    assert(card.scrolled == card.over and not card.more.shown and not card:Scroll(1))
+  end)
+end)
+
+test("numbers of places to go to stay on the map and apart", function()
+  inRaid(function(UI, P, text)
+    UI:Show(); assert(UI:Open(text)); UI:Refresh()
+    local map, moves = UI.main.map, {}
+    for i = 1, 6 do moves[i] = { number = i, x = 300, y = 0 } end
+    map:Draw(UI.plan, nil, nil, moves)
+    local at = {}
+    for _, d in ipairs(map.dots) do
+      if d.count.shown and tonumber(d.count:GetText()) then at[#at + 1] = d.dot.point[4] end
+    end
+    assert(#at == 6, #at)
+    table.sort(at)
+    assert(at[1] >= 14 and at[6] <= 640 - 14, at[6])
+    for i = 2, 6 do assert(at[i] - at[i - 1] >= 17) end
+  end)
+end)
+
+test("editing: Undo keeps people, a broken drag leaves nothing, typed words survive a fight", function()
+  inRaid(function(UI, P, text, fire, count, ns)
+    for _, file in ipairs({ "PlanEditor.lua", "Pad.lua" }) do assert(loadfile(ADDON_DIR .. file))("WowCoach", ns) end
+    text = planText(ns, "WC1~1~1~Test Boss~1.1.1.2~Boss,0,0,E;Tank,0,8,T;Group,0,-14,HMR~~Pull,0:00,Stand still,;Move,1:00,Go left,~1,-,0,One,,;1,-,0,Two,,;2,-,0,Three,,")
+    UI:Show(); assert(UI:Open(text)); UI:Refresh()
+    UI.names = { J1 = "Test Player", J2 = "Lea Der", J3 = "Rai Der" }
+    WowCoachPlanDB.last["1"] = { J1 = "Test Player", J2 = "Lea Der", J3 = "Rai Der" }
+    UI:Edit(true)
+    UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end)
+    assert(UI.names.J1 == "Lea Der" and UI.names.J2 == "Rai Der")
+    assert(WowCoachPlanDB.last["1"].J1 == "Lea Der" and not WowCoachPlanDB.last["1"].J3, "next week too")
+    UI:Undo()
+    assert(UI.names.J1 == "Test Player" and UI.names.J2 == "Lea Der" and UI.names.J3 == "Rai Der", tostring(UI.names.J1))
+    assert(WowCoachPlanDB.last["1"].J3 == "Rai Der" and WowCoachPlanDB.last["1"].J1 == "Test Player")
+    -- Broken off in the middle: the plan on the screen is the saved one again.
+    local map, x = UI.main.map, 0
+    map.Cursor = function() return x, 8, x, 0 end
+    map.Under = function() return 2 end
+    UI:Press("LeftButton"); x = 20; UI:Pull()
+    assert(UI.plan.spots[1].x == 20)
+    fire("PLAYER_REGEN_DISABLED"); UI.main.scripts.OnHide()
+    assert(UI.plan.spots[1].x == 0 and not UI.press and not UI.editing)
+    -- What was being typed when the fight began.
+    UI:Show(); UI:Edit(true); UI.view = 2; UI:Refresh()
+    local note = UI.main.editor.moment.note
+    note.ClearFocus = function(e) e.scripts.OnEditFocusLost() end
+    note.scripts.OnEditFocusGained(); note:SetText("New words")
+    world.inCombat = true; UI.main.scripts.OnHide(); world.inCombat = false
+    assert(UI.plan.moments[1].note == "New words", UI.plan.moments[1].note)
+    -- The line for copying follows the plan.
+    UI:Show(); UI:Edit(true); UI:CopyOut()
+    UI:Change(function(doc) P.Edit.Set(doc.moments[1], 1, "Other") end)
+    assert(UI.main.editor.out.line:GetText() == UI.plan.text)
+    -- The controller: the editor's own buttons are found, not the list below it.
+    local Pad = ns.Pad
+    UI.main.side.shown = true
+    local looked = {}
+    UI.main.side.GetObjectType = function() looked.side = true return "Frame" end
+    UI.main.editor.GetObjectType = function() looked.editor = true return "Frame" end
+    UI.main.editor.shown, UI.main.editor.padSkip, UI.main.side.padSkip = true, false, false
+    Pad:Collect({ GetChildren = function() return UI.main.side end })
+    assert(looked.editor and not looked.side)
+    -- While something is dragged only B counts, and it breaks the drag off.
+    local touch = { IsVisible = function() return true end }
+    map.GetWidth, map.GetHeight = function() return 700 end, function() return 500 end
+    Pad.Root = function() return UI.main, function() end end
+    Pad:EnterMap(touch)
+    map.pad = { 5, 5 }
+    x = 0; UI:Press("LeftButton"); x = 20; UI:Pull()
+    local turn, turned = Pad.Turn, false
+    Pad.Turn = function() turned = true end
+    Pad:Press("PADRSHOULDER"); assert(not turned and UI.press)
+    Pad.Turn = turn
+    Pad:Press("PAD2"); assert(not UI.press and UI.plan.spots[1].x == 0 and not Pad.map)
+    -- A card over the map: the buttons are the card's.
+    Pad:EnterMap(touch)
+    Pad.Root = function() return UI.card or fakeFrame(), function() end end
+    Pad:Tick(0.02); assert(not Pad.map)
+    -- The press that opens a window never goes on to the game.
+    local passes, cursor = nil, _G.GetCursorPosition
+    Pad.frame.SetPropagateKeyboardInput = function(_, on) passes = on end
+    Pad.Root = function() return UI.main, function() end end
+    local real = Pad.Press
+    Pad.using, Pad.Paint = true, function() end
+    _G.GetCursorPosition = function() return 0, 0 end
+    Pad.Press = function() Pad:Wake() end
+    Pad.frame.scripts.OnGamePadButtonDown(Pad.frame, "PAD1"); assert(passes == false)
+    Pad.frame.scripts.OnGamePadButtonUp(Pad.frame, "PAD1")
+    -- A trigger pressed while a direction is held: no more steps.
+    local pressed, keys = 0, _G.IsKeyDown
+    Pad.Press = function() pressed = pressed + 1 end
+    Pad.mouse = { 0, 0 }
+    Pad.held, Pad.wait, Pad.using = "PADDDOWN", 0, true
+    _G.IsKeyDown = function() return true end
+    Pad:Tick(1); assert(pressed == 0 and not Pad.held)
+    _G.IsKeyDown, Pad.Press, _G.GetCursorPosition = keys, real, cursor
+  end)
+end)
+
 local failed = 0
 for _, t in ipairs(tests) do
   local ok, err = pcall(t.fn)

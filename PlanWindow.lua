@@ -8,7 +8,7 @@ local _, ns = ...
 ns = ns or {}
 local Plan = ns.Plan
 
-local UI = { wants = {}, waiting = {}, names = {}, raid = {}, taken = {} }
+local UI = { wants = {}, waiting = {}, names = {}, raid = {}, taken = {}, party = 0 }
 ns.PlanUI = UI
 
 local PREFIX = "WOWCOACHPLAN"
@@ -155,7 +155,14 @@ function UI:ReadRaid()
       end
     end
   end
-  if hidden and #self.raid > 0 then return self.raid end  -- the last list is better than half a list
+  if hidden and #self.raid > 0 then
+    -- The last list is better than half a list. But who may send a plan is only
+    -- what the game says now.
+    local rank = {}
+    for _, person in ipairs(out) do rank[person.name] = person.rank end
+    for _, person in ipairs(self.raid) do person.rank = rank[person.name] or 0 end
+    return self.raid
+  end
   self.raid, self.same = out, same
   return out
 end
@@ -204,7 +211,7 @@ function UI:Open(text)
       if own then plan = own end
     elseif type(saved.base) == "string" and saved.base ~= saved.text then before = saved.text end
   end
-  self.history = { before }
+  self.history = before and { { text = before, other = true } } or {}
   self:ReadRaid()
   self.names = Plan.Fill(plan, self.raid, nil, db().last[tostring(plan.encounter)])
   self:Keep(plan, base)
@@ -272,6 +279,10 @@ end
 
 local function channel() return IsInRaid and IsInRaid() and "RAID" or "PARTY" end
 
+local function locked()
+  return C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() or false
+end
+
 local function cannotSend()
   if not (IsInGroup and IsInGroup()) then return "You're not in a group yet." end
   if not mayLead() then return "Only the raid leader or an assistant can send the plan." end
@@ -279,7 +290,7 @@ local function cannotSend()
   if IsTrialAccount and IsTrialAccount() or IsVeteranTrialAccount and IsVeteranTrialAccount() then
     return "The game doesn't let trial accounts send addon messages. Somebody with game time has to send the plan."
   end
-  if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then
+  if locked() then
     return "The game doesn't let addons send anything right now. Try again after the fight."
   end
 end
@@ -289,8 +300,9 @@ end
 -- done is told "all", "fight", "refused", or "changed" once valid says no.
 -- hold: told once when a fight, or the game's own lock ("wait"), stops the lines
 -- on their way. Then they go on after it. Without hold they end there.
-function UI:Queue(lines, send, done, valid, hold)
-  local job = {}
+-- repair: a repeat for somebody who missed pieces. A new plan or chat goes first.
+function UI:Queue(lines, send, done, valid, hold, repair)
+  local job = { repair = repair }
   self.sending, self.held, self.job = true, false, job
   local i, tries, waited = 1, 0, 0
   local function finish(how)
@@ -325,6 +337,7 @@ function UI:Queue(lines, send, done, valid, hold)
 end
 
 local function sendPart(part)
+  if locked() then return "wait" end
   local result = C_ChatInfo.SendAddonMessage(PREFIX, part, channel())
   if result == false then return false end
   if type(result) == "number" and result ~= 0 then
@@ -335,8 +348,44 @@ local function sendPart(part)
   end
 end
 
+-- Something is on its way that a click must not interrupt.
+function UI:Busy() return self.sending and not self.held and not (self.job and self.job.repair) end
+
+-- Out of the group: nothing meant for it goes anywhere any more.
+function UI:LeftGroup()
+  self.party = self.party + 1
+  if self.sending then
+    self.job, self.sending, self.held = nil, false, false
+    if self.out then self:Status("You left the group, so the plan was not sent.") end
+  end
+  self.out, self.owed, self.repeated, self.repeating, self.cardWaiting = nil, nil, nil, false, false
+  self.waiting, self.wants, self.wanted, self.taken = {}, {}, {}, {}
+  db().sent = nil
+  if self.mine then self.mine.over = true end
+end
+
+-- The plan we sent, for people who come later, also after our own reload.
+function UI:KeepSent(out)
+  db().sent = { by = me(), id = out.from.id, text = out.plan.text, names = out.names }
+end
+
+function UI:RestoreSent()
+  local sent = db().sent
+  if self.mine or type(sent) ~= "table" or sent.by ~= me() or type(sent.names) ~= "table" or not mayLead() then return end
+  local plan = Plan.Read(sent.text)
+  if not plan or not Plan.GoodId(sent.id, GetServerTime and GetServerTime() or time()) then return end
+  local names = {}
+  for seat, name in pairs(sent.names) do
+    if type(seat) == "string" and type(name) == "string" and #Plan.JobsOf(plan, seat) > 0 then names[seat] = name end
+  end
+  self:ReadRaid()
+  -- restored: somebody may have sent a later one meanwhile, so we still ask.
+  self.mine = { plan = plan, names = names, stamp = stamp(plan, names), from = { id = sent.id, rank = self:RankOf(me()), by = me() },
+    have = { [me()] = true }, said = {}, back = {}, parts = Plan.Pack(plan, names, sent.id), restored = true }
+end
+
 function UI:Send()
-  if self.sending and not self.held then return end  -- a double click sends once
+  if self:Busy() then return end  -- a double click sends once
   self:ReadRaid()
   local problem = not self.plan and "Open a plan first." or cannotSend()
     or self.deaf and "The game doesn't let WowCoach send messages here. Use “Post in raid chat”."
@@ -359,16 +408,17 @@ function UI:Send()
   local id = Plan.NewId(self.count, GetServerTime and GetServerTime() or time(), me(), self.mine and self.mine.from.id)
   local plan, names = self.plan, {}
   for seat, name in pairs(self.names) do names[seat] = name end
-  local out = { plan = plan, names = names, stamp = now, from = { id = id, rank = self:RankOf(me()) }, have = { [me()] = true }, said = {}, back = {} }
+  local out = { plan = plan, names = names, stamp = now, from = { id = id, rank = self:RankOf(me()), by = me() }, have = { [me()] = true }, said = {}, back = {} }
+  local parts = Plan.Pack(plan, names, id)
+  if #parts > Plan.MAX_PARTS then return self:Status("This plan is too long to send. Shorten some notes or take some drawings away.") end
   self.out = out
   self:Refresh()
   self:Status("Sending...")
-  local parts = Plan.Pack(plan, names, id)
   return self:Queue(parts, sendPart, function(how)
     self.out = nil
     if how == "all" then out.parts = parts end
     local beaten = self.mine and not Plan.Replaces(out.from, self.mine.from)
-    if how == "all" and not beaten then self.mine = out end
+    if how == "all" and not beaten then self.mine = out; self:KeepSent(out) end
     self:Refresh()
     -- Somebody else's plan came in meanwhile and is the one that counts.
     if self.mine and self.mine.id and not self.mine.told then
@@ -381,14 +431,15 @@ function UI:Send()
       after(5, function() self:Arrived(out) end)
       return self:ShowHave()
     end
-    self:Status(how == "fight" and "The plan couldn't go out. Send it again." or "The game refused part of the plan (answer " .. tostring(self.refusal) .. "). Send it again.")
-  end, nil, function() self:Status(self:Held()) end)
+    self:Status(how == "fight" and "The plan couldn't go out. Send it again." or how == "changed" and "Only the raid leader or an assistant can send the plan, so it stopped." or "The game refused part of the plan (answer " .. tostring(self.refusal) .. "). Send it again.")
+  end, mayLead, function() self:Status(self:Held()) end)
 end
 
 -- "Sent" only means that the game took it. Our own pieces come back to us like
 -- to everybody else: what didn't come back is sent again.
 function UI:Arrived(out)
-  if self.mine ~= out or inFight() then return end
+  if self.mine ~= out or out.over then return end
+  if inFight() then return after(HOLD, function() self:Arrived(out) end) end
   local lost, came, others = {}, 0, false
   for i in ipairs(out.parts) do
     if out.back[i] then came = came + 1 else lost[#lost + 1] = i end
@@ -406,8 +457,11 @@ function UI:Repeat(which)
   local mine = self.mine
   if not mine or not mine.parts or mine.over then return end
   self.wanted = self.wanted or {}
+  -- One piece goes out again at most every ten seconds, whoever asks for it.
+  mine.again = mine.again or {}
   for i in which:gmatch("%d+") do
-    if mine.parts[tonumber(i)] then self.wanted[tonumber(i)] = true end
+    i = tonumber(i)
+    if mine.parts[i] and GetTime() - (mine.again[i] or -AGAIN) >= AGAIN / 2 then self.wanted[i] = true end
   end
   if which == "" and GetTime() - (self.repeated or -AGAIN) >= AGAIN then
     self.repeated = GetTime()
@@ -415,29 +469,36 @@ function UI:Repeat(which)
   end
   if self.repeating then return end
   self.repeating = true
+  local party = self.party
   local function go()
+    if self.party ~= party then return end
     -- A plan on its way goes first, and nothing is sent in a fight.
     if self.sending or inFight() then return after(3, go) end
     self.repeating = false
     local lines = {}
     if self.mine == mine and mayLead() then
-      for i, part in ipairs(mine.parts) do if self.wanted[i] then lines[#lines + 1] = part end end
+      for i, part in ipairs(mine.parts) do
+        if self.wanted[i] then lines[#lines + 1], mine.again[i] = part, GetTime() end
+      end
     end
     self.wanted = {}
     if #lines == 0 then return end
-    self:Queue(lines, sendPart, function() if not self:Behind() and self.main and self.main:IsShown() then self:ShowHave() end end, nil, function() end)
+    self:Queue(lines, sendPart, function() if not self:Behind() and self.main and self.main:IsShown() then self:ShowHave() end end, function() return self.mine == mine and mayLead() end, function() end, true)
   end
   after(2.5, go)
 end
 
 -- In a group without a plan, after joining it or a reload: is there one?
 function UI:Ask(again)
-  if self.asking or self.mine or self.deaf or not (IsInGroup and IsInGroup()) then return end
+  if self.asking or self.mine and not self.mine.restored or self.deaf or not (IsInGroup and IsInGroup()) then return end
   self.asking = true
+  local party = self.party
   after(4 + math.random() * 4, function()
     self.asking = false
-    if self.mine or not IsInGroup() then return end
-    if next(self.waiting) then return end
+    if self.party ~= party then return self:Ask() end
+    if self.mine and not self.mine.restored or not IsInGroup() then return end
+    -- One is coming in: look again later, in case it breaks off.
+    if Plan.Coming(self.waiting, GetTime()) then return after(Plan.WAIT, function() self:Ask(again) end) end
     local ok, result
     if not inFight() then ok, result = pcall(sendPart, "Q") end
     if inFight() or ok and result == "wait" then return after(HOLD, function() self:Ask(again) end) end
@@ -447,7 +508,7 @@ function UI:Ask(again)
 end
 
 function UI:Post()
-  if self.sending then return end
+  if self.sending and (self.held or self:Busy()) then return end
   local problem = not self.plan and "Open a plan first." or cannotSend()
   if problem then return self:Status(problem) end
   -- Raid chat never contradicts the cards without a second press for exactly this.
@@ -457,15 +518,20 @@ function UI:Post()
     self.surePost = asked
     return self:Status("The raid's cards show another plan than this one. Send yours first, or press again to post it anyway.")
   end
+  local lines = Plan.ChatLines(self.plan, self.names, function(name) return self:Say(name) end)
+  if #lines > Plan.MAX_LINES then return self:Status("This would be " .. #lines .. " lines in chat. Shorten the notes, or send it with “Show everyone their job”.") end
   self.surePost = nil
   local chat = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
-  return self:Queue(Plan.ChatLines(self.plan, self.names, function(name) return self:Say(name) end), function(line) chat(line, channel()) end, function(how)
+  return self:Queue(lines, function(line)
+    if locked() then return "wait" end
+    if chat(line, channel()) == false then return false end
+  end, function(how)
     self:Status(how == "all" and "Posted in " .. channel():lower() .. " chat." or how == "fight" and "A fight started, so the rest was not posted."
       or how == "changed" and "The plan changed, so posting stopped. Raid chat may name old jobs."
       or "The game refused the rest of the lines.")
   end, function()
     -- Another plan on the cards, somebody left, another name or boss: no old jobs in chat.
-    return self.mine == mine and stamp(self.plan, self.names) == now
+    return self.mine == mine and mayLead() and stamp(self.plan, self.names) == now
   end)
 end
 
@@ -493,18 +559,19 @@ end
 
 -- Tells the leader "it is on my screen" (G) or "I pressed Got it" (R). During a
 -- fight it waits, and when the game says "too fast" it tries again.
-local function answer(kind, id, tries)
-  if not id or UI.deaf then return end
+local function answer(kind, id, tries, party)
+  party = party or UI.party
+  if not id or UI.deaf or party ~= UI.party then return end
   if inFight() then
     if UI.owed ~= "R:" .. id then UI.owed = kind .. ":" .. id end
     return
   end
   local ok, result = pcall(sendPart, kind .. ":" .. id)
   if ok and result == "wait" and (tries or 0) < LONGEST / HOLD then
-    return after(HOLD + math.random() * 2, function() answer(kind, id, (tries or 0) + 1) end)
+    return after(HOLD + math.random() * 2, function() answer(kind, id, (tries or 0) + 1, party) end)
   end
   if ok and result == "again" and (tries or 0) < TRIES then
-    after(SLOW, function() answer(kind, id, (tries or 0) + 1) end)
+    after(SLOW, function() answer(kind, id, (tries or 0) + 1, party) end)
   end
 end
 
@@ -515,14 +582,17 @@ function UI:Want(sender, id)
   local key = sender .. id
   if self.wants[key] then return end
   self.wants[key] = true
+  local party = self.party
   after(QUIET + math.random() * 2, function()
+    if self.party ~= party then return end
     self.wants[key] = nil
-    if self.mine and self.mine.from.id == id then return end
+    if self.mine and self.mine.from.id == id and self.mine.from.by == sender then return end
     local w = self.waiting[sender] and self.waiting[sender][id]
-    if not w or (w.asked or 0) >= 3 then return end
+    if not w or (w.asked or 0) >= 3 or (w.tried or 0) >= 10 then return end
     local missing = not inFight() and Plan.Missing(self.waiting, sender, id, GetTime(), QUIET)
     if missing and missing ~= "" then
       local ok, result = pcall(sendPart, "N:" .. id .. ":" .. missing)
+      if not ok or result ~= "wait" then w.tried = (w.tried or 0) + 1 end
       if ok and result == nil then Plan.Asked(self.waiting, sender, id, GetTime()) end
     end
     self:Want(sender, id)
@@ -540,6 +610,8 @@ function UI:OnMessage(prefix, message, where, sender)
   sender = (self:Person(sender) or { name = sender }).name
   local kind, got = message:match("^([GR]):(%w+)$")
   if kind then
+    -- Our own answer came back, so it went out.
+    if sender == me() and self.mine and self.mine.id == got then self.mine.heard = true end
     -- An answer counts for the plan it names, also while a newer one goes out.
     for _, sent in ipairs({ self.out or self.mine, self.out and self.mine }) do
       if sent.have and sent.from.id == got and self:RankOf(sender) then
@@ -560,7 +632,15 @@ function UI:OnMessage(prefix, message, where, sender)
   end
   local lost, pieces = message:match("^N:(%w+):([%d%.]+)$")
   if lost or message == "Q" then
-    if self:RankOf(sender) and (not lost or self.mine and self.mine.from.id == lost) then self:Repeat(pieces or "") end
+    if self:RankOf(sender) and self.mine and (not lost or self.mine.from.id == lost) then
+      -- A real addon asks three times at most; a few more are for reloads.
+      local asks = self.mine.asks or {}
+      self.mine.asks = asks
+      local one = asks[sender]
+      if not one or GetTime() - one.at > 300 then one = { n = 0, at = GetTime() }; asks[sender] = one end
+      one.n = one.n + 1
+      if one.n <= 6 then self:Repeat(pieces or "") end
+    end
     return
   end
   -- Only the leader or an assistant can put a plan on somebody's screen.
@@ -569,15 +649,29 @@ function UI:OnMessage(prefix, message, where, sender)
   if (self:RankOf(sender) or 0) < 1 then return end
   local now = GetTime()
   local part = message:match("^P:(%w+):")
-  -- A repeat of the plan we have is for somebody else.
-  if part and self.mine and self.mine.from.id == part then return end
+  if part and not Plan.GoodId(part, GetServerTime and GetServerTime() or time()) then return end
+  -- A repeat of the plan we have is for somebody else. If our answer never went
+  -- out, this is the moment to say it again.
+  if part and self.mine and self.mine.from.id == part and self.mine.from.by == sender then
+    local mine = self.mine
+    if mine.told and not mine.heard and now - (mine.toldAt or 0) >= AGAIN / 2 then
+      mine.toldAt = now
+      after(math.random() * 4, function() if self.mine == mine then answer("G", mine.id) end end)
+    end
+    return
+  end
   local plan, names, id = Plan.Take(self.waiting, sender, message, now)
   if not plan then
     return part and self:Want(sender, part)
   end
   -- The leader's game may write a name differently from ours.
-  for seat, name in pairs(names) do names[seat] = (self:Person(name) or { name = name }).name end
-  local from = { id = id, rank = self:RankOf(sender) }
+  local seated = {}
+  for seat, name in pairs(names) do
+    name = (self:Person(name) or { name = name }).name
+    if seated[name] then return end  -- one person on two seats: no such plan
+    names[seat], seated[name] = name, true
+  end
+  local from = { id = id, rank = self:RankOf(sender), by = sender }
   -- Also the same plan a second time.
   if self.mine and not Plan.Replaces(from, self.mine.from) then return end
   local ours = self.mine and self.mine.have or self.out
@@ -616,7 +710,7 @@ function UI:ShowMine()
   -- Only now does the leader hear that it arrived. Not all at the same moment:
   -- forty answers at once is a lot.
   if mine.id and not mine.told then
-    mine.told = true
+    mine.told, mine.toldAt = true, GetTime()
     after(math.random() * 2, function() answer("G", mine.id) end)
   end
 end
@@ -949,8 +1043,13 @@ local function map(parent, width, height, top, bottom, near)
     return best
   end
 
-  function m:Draw(plan, mine, moment, moves)
-    local all, paths, groups = {}, {}, {}
+  -- own: on a raider's card, the rows of their own jobs.
+  function m:Draw(plan, mine, moment, moves, own)
+    local all, paths, groups, placed = {}, {}, {}, nil
+    -- A place of your own at this moment: then you are there, not with your group.
+    for _, job in ipairs(own and moment and plan.jobs or {}) do
+      if own[job.row] and job.at and job.moment == moment then placed = placed or job end
+    end
     for _, s in ipairs(plan.spots) do
       local p, people, first = Plan.Stand(s, moment), 0, nil
       for _, role in ipairs(Plan.ROLES) do
@@ -964,7 +1063,7 @@ local function map(parent, width, height, top, bottom, near)
         paths[#paths + 1] = { s, p }
         all[#all + 1] = { x = s.x, y = s.y, ghost = true, label = "" }
       end
-      local here = s == mine
+      local here = s == mine and not placed
       local group = { rows = { s.row }, label = here and "You" or s.label, x = p.x, y = p.y, here = here, moved = moved, color = ROLE_COLOR[first or ""], count = people > 0 and people or nil }
       groups[#groups + 1], all[#all + 1] = group, group
     end
@@ -973,7 +1072,9 @@ local function map(parent, width, height, top, bottom, near)
       all[#all + 1] = { label = e.label, x = e.x, y = e.y, boss = true, friend = e.friend }
     end
     for _, job in ipairs(plan.jobs) do
-      if moment and job.at and job.moment == moment then all[#all + 1] = { label = job.label, x = job.at.x, y = job.at.y, own = true, job = job.row } end
+      if moment and job.at and job.moment == moment then
+        all[#all + 1] = { label = job == placed and "You" or job.label, x = job.at.x, y = job.at.y, here = job == placed, own = job ~= placed, other = own ~= nil, job = job.row }
+      end
     end
     local seen = {}
     for _, to in ipairs(moves or {}) do
@@ -1056,8 +1157,20 @@ local function map(parent, width, height, top, bottom, near)
     local numbers = {}
     for _, s in ipairs(all) do
       if s.number then
-        for _, other in ipairs(numbers) do
-          if apart(s, other) < CLOSE then s.aside = (s.aside or 0) + select(1, at(other)) - select(1, at(s)) + 23 end
+        local function free()
+          local x = at(s)
+          if x < 14 or x > width - 14 then return false end
+          for _, other in ipairs(numbers) do if apart(s, other) < CLOSE then return false end end
+          return true
+        end
+        if not free() then
+          for step = 1, 12 do
+            s.aside = step * 23
+            if free() then break end
+            s.aside = -step * 23
+            if free() then break end
+            s.aside = nil
+          end
         end
         numbers[#numbers + 1] = s
       end
@@ -1114,7 +1227,7 @@ local function map(parent, width, height, top, bottom, near)
     for i, s in ipairs(all) do
       local d = pin(i)
       local size = s.boss and (near and 26 or 34) or s.ghost and 12 or s.own and 16 or near and 22 or 26
-      local color = s.friend and { 0.3, 0.8, 0.45 } or (s.here or s.own or s.number or s.moved) and ORANGE or s.color or { 0.72, 0.75, 0.8 }
+      local color = s.friend and { 0.3, 0.8, 0.45 } or (s.here or s.own and not s.other or s.number or s.moved) and ORANGE or s.color or { 0.72, 0.75, 0.8 }
       local skull = s.boss and not s.friend
       -- Where markers touch, a place to go to is on top, then your own group.
       local layer = s.number and 5 or s.here and 3 or 0
@@ -1172,7 +1285,7 @@ local function map(parent, width, height, top, bottom, near)
         d.text:ClearAllPoints()
         d.text:SetPoint("TOPLEFT", over, "TOPLEFT", best[2], best[3])
       end
-      if s.here or s.own or s.moved then d.text:SetTextColor(1, 0.68, 0.32) else d.text:SetTextColor(WHITE[1], WHITE[2], WHITE[3]) end
+      if s.here or s.own and not s.other or s.moved then d.text:SetTextColor(1, 0.68, 0.32) else d.text:SetTextColor(WHITE[1], WHITE[2], WHITE[3]) end
       for _, part in ipairs({ d.dark, d.dot, d.text, d.count }) do part:Show() end
     end
     for i = #all + 1, #self.dots do
@@ -1209,12 +1322,12 @@ local function pager(c, width)
     b:SetScript("OnClick", safe(function() c:Step(by) end))
     bar.arrows[i] = b
   end
-  c.bar, c.plan, c.step = bar, false, 0
+  c.bar, c.plan, c.step, c.own = bar, false, 0, false
   function c:Step(by)
     local plan = self.plan
     self.step = ((self.step or 0) + by) % (#plan.moments + 1)
     local moment = plan.moments[self.step]
-    self.map:Draw(plan, self.spot, moment, not moment and self.moves or nil)
+    self.map:Draw(plan, self.spot, moment, not moment and self.moves or nil, self.own or nil)
     -- An orange arrow: there is a drawing further on.
     local drawn, ahead = false, false
     for _, mark in ipairs(plan.marks) do
@@ -1788,6 +1901,13 @@ end
 
 -- A raider's card ------------------------------------------------------------------
 
+-- The rows of a seat's jobs, for the map.
+local function rows(plan, seat)
+  local out = {}
+  for _, job in ipairs(Plan.JobsOf(plan, seat)) do out[job.row] = true end
+  return out
+end
+
 -- Your own jobs first, then your place, then what everybody does.
 function UI:CardLines(plan, names, name)
   local seat, lines = Plan.SeatOf(names, name), {}
@@ -1806,7 +1926,7 @@ function UI:CardLines(plan, names, name)
     local head = "|cffff8000" .. moment.title .. "|r  "
     for _, job in ipairs(jobs) do
       if job.moment == moment then
-        lines[#lines + 1] = head .. job.label .. (job.hint ~= "" and ", " .. job.hint or "") .. (goes[moment] and ". " .. goes[moment] or "")
+        lines[#lines + 1] = head .. job.label .. (job.hint ~= "" and ". " .. job.hint or "") .. (goes[moment] and ". " .. goes[moment] or "")
         goes[moment] = nil
       end
     end
@@ -1852,8 +1972,28 @@ function UI:ShowCard(plan, names, name, id, check, draft)
     c.boss:SetWordWrap(false)
     c.you = words(head, "GameFontHighlight", { 1, 0.68, 0.32 }, 20)
     c.you:SetPoint("TOPLEFT", c.boss, "BOTTOMLEFT", 0, -3)
-    c.jobs = words(c, "GameFontHighlight", WHITE, 14)
+    -- What doesn't fit on the card is there after a turn of the wheel.
+    c.view = CreateFrame("ScrollFrame", nil, c)
+    c.body = CreateFrame("Frame", nil, c.view)
+    c.view:SetScrollChild(c.body)
+    c.jobs = words(c.body, "GameFontHighlight", WHITE, 14)
+    c.jobs:SetPoint("TOPLEFT")
     c.jobs:SetWidth(384)
+    c.more = words(c, "GameFontHighlight", GREY, 12)
+    c.more:SetPoint("BOTTOM", 0, 56)
+    c.more:SetText("Scroll for the rest")
+    c.scrolled, c.over = 0, 0
+    -- by: 1 is down. True when it moved.
+    function c:Scroll(by)
+      local to = math.max(0, math.min(self.over, self.scrolled + by * 40))
+      if to == self.scrolled then return false end
+      self.scrolled = to
+      self.view:SetVerticalScroll(to)
+      self.more:SetShown(to < self.over)
+      return true
+    end
+    c:EnableMouseWheel(true)
+    c:SetScript("OnMouseWheel", safe(function(_, delta) c:Scroll(-delta) end))
     c.jobs:SetSpacing(5)
     c.ok = button(c, "Got it", 120, true, function()
       c:Hide()
@@ -1879,27 +2019,27 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   local role = Plan.RoleOf(nil, UnitGroupRolesAssigned and UnitGroupRolesAssigned("player"), select(2, UnitClass("player")))
   c.you:SetText(self:Say(name) .. (seat and not Plan.IsOpen(seat) and seat:sub(1, 1) == role and ", " .. Plan.SeatName(seat) or ""))
   -- Without the picture the words move up and stay readable.
-  if not c:IsShown() or not c.plan or c.plan.encounter ~= plan.encounter then c.step = 0 end
-  c.plan, c.spot, c.moves = plan, spot, moves
+  if not c:IsShown() or not c.plan or c.plan.encounter ~= plan.encounter then c.step, c.scrolled = 0, 0 end
+  c.plan, c.spot, c.moves, c.own = plan, spot, moves, rows(plan, seat)
   local drawn = pcall(c.Step, c, 0)
   c.map:SetShown(drawn)
   if c.keep then c.keep.label:SetText(db().pull and "Small map in fights: on" or "Small map in fights: off") end
-  c.jobs:ClearAllPoints()
-  c.jobs:SetPoint("TOPLEFT", 18, drawn and -266 or -74)
-  local above = drawn and 338 or 146
-  local function tall(n)
-    local ok, height = pcall(c.jobs.GetStringHeight, c.jobs)
-    return ok and tonumber(height) or n * 34
-  end
-  -- The height the text really takes, long lines wrapped. If it is too much
-  -- for the screen, the raid's notes go first and your own jobs always stay.
-  local count, height = #lines, 0
-  repeat
-    c.jobs:SetText(table.concat(lines, "\n", 1, math.min(own, count)) .. (count > own and "\n\n" .. table.concat(lines, "\n", own + 1, count) or "") .. (count < #lines and "\nThe rest is in raid chat." or ""))
-    height = above + math.max(36, tall(count))
-    count = count - 1
-  until height <= CARD or count < own
-  c:SetHeight(height)
+  local above = drawn and 266 or 74
+  c.view:ClearAllPoints()
+  c.view:SetPoint("TOPLEFT", 18, -above)
+  -- Your own jobs, then what the raid does. The height the text really takes,
+  -- long lines wrapped; a card never grows over the screen.
+  c.jobs:SetText(table.concat(lines, "\n", 1, own) .. (#lines > own and "\n\n" .. table.concat(lines, "\n", own + 1) or ""))
+  local ok, long = pcall(c.jobs.GetStringHeight, c.jobs)
+  long = math.max(36, ok and tonumber(long) or #lines * 34)
+  local shown = math.min(long, CARD - above - 72)
+  c.view:SetSize(384, shown)
+  c.body:SetSize(384, long)
+  c.over = long - shown
+  c.scrolled = math.min(c.scrolled, c.over)
+  c.view:SetVerticalScroll(c.scrolled)
+  c.more:SetShown(c.scrolled < c.over)
+  c:SetHeight(above + shown + 72)
   -- For Pad.lua: a card nobody opened leaves the controller's buttons alone.
   c.unasked = self.arriving or nil
   c:Show()
@@ -1942,8 +2082,8 @@ function UI:ShowPull(encounter)
     finish(p)
     self.pull = p
   end
-  local lines, _, spot, own, moves = self:CardLines(mine.plan, mine.names, me())
-  p.plan, p.spot, p.moves, p.step = mine.plan, spot, moves, 0
+  local lines, seat, spot, own, moves = self:CardLines(mine.plan, mine.names, me())
+  p.plan, p.spot, p.moves, p.own, p.step = mine.plan, spot, moves, rows(mine.plan, seat), 0
   p:Step(0)
   p.jobs:SetText(table.concat(lines, "\n", 1, math.min(own, 4)))
   local ok, height = pcall(p.jobs.GetStringHeight, p.jobs)
@@ -2083,7 +2223,7 @@ local HANDLERS = {
   GROUP_ROSTER_UPDATE = function()
     -- Out of the group: a click no longer shows the job you had there.
     local grouped = IsInGroup and IsInGroup() or false
-    if UI.mine and not grouped then UI.mine.over = true end
+    if UI.grouped and not grouped then UI:LeftGroup() end
     UI:RaidChanged()
     -- A new group: its plan, not the last one's.
     if grouped and not UI.grouped then
@@ -2091,6 +2231,13 @@ local HANDLERS = {
       UI:Ask()
     end
     UI.grouped = grouped
+  end,
+  -- Straight from one group into another there may be no moment without one.
+  -- 2: the group of a dungeon finder, which is not the one we send to.
+  GROUP_LEFT = function(category)
+    if category == 2 then return end
+    UI:LeftGroup()
+    UI.grouped = false
   end,
   PLAYER_REGEN_DISABLED = function() UI:FightStarted() end,
   ENCOUNTER_START = function(encounter)
@@ -2100,9 +2247,11 @@ local HANDLERS = {
   end,
   ENCOUNTER_END = function() UI.encounter = false; UI:FightEnded() end,
   -- After a reload or a loading screen the game says whether a boss is active.
-  PLAYER_ENTERING_WORLD = function()
+  PLAYER_ENTERING_WORLD = function(_, reloaded)
     UI.encounter = encounterNow()
     UI.grouped = IsInGroup and IsInGroup() or false
+    -- After a reload it is still the same group; after a login maybe not.
+    if reloaded and UI.grouped then pcall(UI.RestoreSent, UI) end
     UI:Ask()
   end,
   PLAYER_REGEN_ENABLED = function() UI:FightEnded() end,

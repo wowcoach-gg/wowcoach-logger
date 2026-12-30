@@ -15,13 +15,14 @@ local LEFT, RIGHT = Kit.LEFT, Kit.RIGHT
 local JOBS, GROUPS = 4, 7   -- rows shown at once
 local UNDO = 40             -- changes that can be taken back
 
+-- One line under the map. It is cut off when it gets longer than about 90 letters.
 local HINTS = {
-  move = "Drag a group, words or any drawing. In Setup you change where a group starts.",
-  A = "Press where the arrow begins, let go where it points.",
-  L = "Press and draw.",
-  C = "Press in the middle and pull it as wide as it should be.",
-  T = "Click where the words go, type, then press Enter. Drag words to move them, click them to change them.",
-  M = "Click where the sign goes. Each sign is once on a map.",
+  move = "Drag anything to move it. Right-click words, signs or drawings to remove them.",
+  A = "Press where the arrow begins, let go where it points. Right-click removes it.",
+  L = "Press and draw. Right-click a drawing to remove it.",
+  C = "Press in the middle and pull it wide. Right-click a circle to remove it.",
+  T = "Click, type, press Enter. Click words to change them, drag to move, right-click to remove.",
+  M = "Click where the sign goes, once each on a map. Right-click a sign to remove it.",
 }
 
 -- Changing ---------------------------------------------------------------------
@@ -33,10 +34,61 @@ function UI:Commit()
   if field then field:ClearFocus() end
 end
 
+-- The names after rows moved. An open job is called by its row: where says which
+-- row it has now. Every other seat keeps its name.
+local function moved(names, where)
+  local out = {}
+  for seat, name in pairs(names or {}) do
+    local at = seat
+    if Plan.IsOpen(seat) and where then
+      local to = where[tonumber(seat:sub(2))]
+      at = to and Plan.OPEN .. to
+    end
+    if at then out[at] = name end
+  end
+  return out
+end
+
+-- Going back: people keep what they were given since then, and who lost a job
+-- with the change has it again.
+local function returned(now, before, kept, plan)
+  local where, taken = nil, {}
+  if kept then
+    where = {}
+    for old, new in pairs(kept) do where[new] = old end
+  end
+  local out = moved(now, where)
+  for seat, name in pairs(out) do
+    if #Plan.JobsOf(plan, seat) == 0 then out[seat] = nil else taken[name] = true end
+  end
+  for seat, name in pairs(before or {}) do
+    if not out[seat] and not taken[name] then out[seat], taken[name] = name, true end
+  end
+  return out
+end
+
+local function last(plan, names)
+  local all, key = WowCoachPlanDB.last, tostring(plan.encounter)
+  if names then all[key] = names end
+  return all[key]
+end
+
+-- A drag that was broken off: the copy that moved with the mouse goes.
+function UI:Cancel()
+  local press = self.press
+  self.press = nil
+  if self.main then self.main.map.draft = false end
+  if press and self.plan and (press.group or press.job or press.mark) then
+    self.plan = Plan.Read(self.plan.text)
+    self.viewed = self.plan
+  end
+end
+
 -- fn changes the rows of the plan and may return words for the leader instead:
 -- then nothing changes. True when the plan is a new one.
 function UI:Change(fn)
-  if not self.plan or Kit.inFight() then return end
+  -- What was typed when a fight began is still saved.
+  if not self.plan or Kit.inFight() and not self.saving then return end
   local doc = Edit.Open(self.plan.text)
   local problem = fn(doc) or Edit.Problem(doc)
   local plan
@@ -49,21 +101,17 @@ function UI:Change(fn)
     return
   end
   if plan.text == self.plan.text then return end
-  self.history = self.history or {}
-  table.insert(self.history, self.plan.text)
-  if #self.history > UNDO then table.remove(self.history, 1) end
-  -- An open job is called by its row, and rows may have moved.
-  local names = {}
-  for seat, name in pairs(self.names) do
-    if not Plan.IsOpen(seat) then names[seat] = name
-    else
-      local row = tonumber(seat:sub(2))
-      if doc.kept then row = doc.kept[row] end
-      if row then names[Plan.OPEN .. row] = name end
-    end
-  end
-  self:Use(plan, names)
+  self:Before(doc.kept)
+  if doc.kept and last(plan) then last(plan, moved(last(plan), doc.kept)) end
+  self:Use(plan, moved(self.names, doc.kept))
   return true
+end
+
+-- For Undo: the plan and who had what. kept: where each open job went.
+function UI:Before(kept, other)
+  self.history = self.history or {}
+  table.insert(self.history, { text = self.plan.text, names = moved(self.names), last = moved(last(self.plan)), kept = kept, other = other })
+  if #self.history > UNDO then table.remove(self.history, 1) end
 end
 
 function UI:Use(plan, names)
@@ -78,10 +126,15 @@ end
 
 function UI:Undo()
   self:Commit()
-  local text = self.history and table.remove(self.history)
-  local plan = text and Plan.Read(text)
+  local was = self.history and table.remove(self.history)
+  local plan = was and Plan.Read(was.text)
   if not plan then return self:Status("There is nothing to undo.") end
-  self:Use(plan, self.names)
+  if was.other then
+    last(plan, was.last)
+    return self:Use(plan, was.names)
+  end
+  if last(plan) then last(plan, returned(last(plan), was.last, was.kept, plan)) end
+  self:Use(plan, returned(self.names, was.names, was.kept, plan))
 end
 
 function UI:StartOver()
@@ -89,8 +142,14 @@ function UI:StartOver()
   local saved = WowCoachPlanDB.plans[tostring(self.plan.encounter)]
   local plan = saved and Plan.Read(saved.base)
   if not plan or plan.text == self.plan.text then return self:Status("This is the plan as you pasted it.") end
-  table.insert(self.history, self.plan.text)
-  self:Use(plan, self.names)
+  self:Before(nil, true)
+  -- An open job keeps its person only where it is the same job.
+  local names = {}
+  for seat, name in pairs(self.names) do
+    local now, new = Plan.JobsOf(self.plan, seat)[1], Plan.JobsOf(plan, seat)[1]
+    if not Plan.IsOpen(seat) or now and new and now.label == new.label and now.moment.title == new.moment.title then names[seat] = name end
+  end
+  self:Use(plan, names)
   self:Status("Back to the plan as you pasted it. Undo brings your changes back.")
 end
 
@@ -115,7 +174,10 @@ local function field(parent, width, height, hint, many)
   -- value: what the plan says now. save: gets what was typed.
   function e:Fill(value, save)
     self.value, self.save = value, save
-    if UI.typing ~= self then self:SetText(value) end
+    if UI.typing ~= self then
+      self:SetText(value)
+      self:SetCursorPosition(0)  -- a long text shows its beginning
+    end
     show()
   end
   e:SetScript("OnEditFocusGained", function()
@@ -130,10 +192,14 @@ local function field(parent, width, height, hint, many)
   e:SetScript("OnEditFocusLost", safe(function()
     if UI.typing == e then UI.typing = nil end
     show()
+    e:SetCursorPosition(0)
     local text = e:GetText() or ""
     if e.save and text ~= e.value then
       e.value = text
-      e.save(text)
+      UI.saving = true
+      local ok, err = pcall(e.save, text)
+      UI.saving = false
+      if not ok then error(err, 0) end
     end
   end))
   return e
@@ -431,8 +497,8 @@ function UI:Edit(on)
   if on == (self.editing or false) then return end
   if on and not self.plan then return end
   self:Commit()
+  self:Cancel()
   self.editing = on
-  self.drag, self.press = nil, nil
   local f = self.main
   if on then
     self:BuildEditor()
@@ -479,7 +545,12 @@ function UI:DrawEditor()
   for name, b in pairs(t.tools) do b.on:SetShown(self.tool == name) end
   for i, b in ipairs(t.signs) do b.on:SetShown(self.tool == "M" and self.sign == i) end
   for i, b in ipairs(t.pens) do b.on:SetShown(self.pen == i and self.tool ~= "M" and self.tool ~= "move") end
-  t.hint:SetText(HINTS[self.tool] .. (self.tool ~= "move" and " Right-click a drawing to remove it." or ""))
+  t.hint:SetText(HINTS[self.tool])
+  -- The line for copying is always the plan as it is now.
+  if e.out:IsShown() and e.out.text ~= plan.text then
+    e.out.text = plan.text
+    e.out.line:SetText(plan.text)
+  end
   local at = row()
   local moment = plan.moments[at]
   m:SetShown(moment ~= nil)
@@ -735,18 +806,20 @@ function UI:Release()
     return
   end
   local at, x, y = row(), press.x, press.y
+  -- Not changed after all: everything is where it was.
+  local function change(fn)
+    if self:Change(fn) then return end
+    self.press = press
+    self:Cancel()
+    self:Refresh()
+  end
   if press.mark then
     local to = self.plan.marks[press.mark].at
-    if not self:Change(function(doc) doc.marks[press.mark].at = to end) then self:Refresh() end
+    change(function(doc) doc.marks[press.mark].at = to end)
   elseif press.job then
-    self:Change(function(doc) Edit.MovePerson(doc, press.job, x, y) end)
+    change(function(doc) Edit.MovePerson(doc, press.job, x, y) end)
   elseif press.group then
-    -- Dropped where it was: the copy that moved with the mouse goes.
-    if not self:Change(function(doc) Edit.MoveGroup(doc, press.group, at, x, y) end) then
-      self.plan = Plan.Read(self.plan.text)
-      self.viewed = self.plan
-      self:Refresh()
-    end
+    change(function(doc) Edit.MoveGroup(doc, press.group, at, x, y) end)
   else
     -- A long line keeps its shape with fewer corners.
     local out, points = {}, #draft.at / 2

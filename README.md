@@ -2,11 +2,11 @@
 
 A World of Warcraft addon. On Retail and Forever it turns your combat log on when you enter a dungeon or raid and off a couple of minutes after you leave. On Forever it also shows raid plans: who does what, and where, on the map of the boss room. Type `/wowcoach` in game for options.
 
-What players see on CurseForge is in [CURSEFORGE.md](CURSEFORGE.md). Changes are in [CHANGELOG.md](CHANGELOG.md).
+What players see on CurseForge is in [store/CURSEFORGE.md](store/CURSEFORGE.md). Changes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## What it does in the game
 
-It calls `LoggingCombat`, may set the `advancedCombatLogging` setting (players can turn that off), reads `GetInstanceInfo` and `UnitIsDeadOrGhost`, and counts `ENCOUNTER_END` and `PLAYER_DEAD` for the end-of-run recap. `Bindings.xml` adds one key binding. The button at the minimap shows whether it records. It can be dragged along the edge or switched off in the options. The addon never reads the log, has no network access, and stores only its own settings (`WowCoachDB`), per-character state (`WowCoachCharDB`) and the raid plans you opened, one per boss, with their names (`WowCoachPlanDB`).
+It calls `LoggingCombat`, may set the `advancedCombatLogging` setting (players can turn that off), reads `GetInstanceInfo` and `UnitIsDeadOrGhost`, and counts `ENCOUNTER_END` and `PLAYER_DEAD` for the end-of-run recap. `Bindings.xml` adds two key bindings. The button at the minimap shows whether it records. It can be dragged along the edge or switched off in the options. The addon never reads the log, has no network access, and stores only its own settings (`WowCoachDB`), per-character state (`WowCoachCharDB`) and the raid plans you opened, one per boss, with their names (`WowCoachPlanDB`).
 
 ### Raid plans (WoW Forever only)
 

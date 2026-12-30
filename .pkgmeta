@@ -6,5 +6,5 @@ manual-changelog:
 
 ignore:
   - tests
-  - CURSEFORGE.md
+  - store
   - README.md
