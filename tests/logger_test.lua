@@ -2550,6 +2550,13 @@ test("roles, chat and names after the fifth review", function()
     for line in said:gmatch("[^\n]+") do assert(#line <= P.CHAT_SIZE) end
     said = chat(open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,Kick,,", ("Title "):rep(15) .. "," .. ("when "):rep(16) .. "35%,,"))
     assert(said:find("35%): Kick = Ari", 1, true), said)
+    -- Whole headings never make a plan too long to post.
+    local rows, jobs = {}, {}
+    for i = 1, 8 do
+      rows[i] = ("Title "):rep(6) .. "," .. ("when "):rep(34) .. ",Go now,"
+      for _, seat in ipairs({ "R1", "R2", "R3", "H1" }) do jobs[#jobs + 1] = i .. "," .. seat .. ",0,Kick it now,," end
+    end
+    assert(#P.ChatLines(open("Boss,0,0,E;All,0,8,THMR", table.concat(jobs, ";"), table.concat(rows, ";")), {}) <= 25)
     -- Of two equal jobs only the second has a person: the one that is left is theirs.
     local soak = "1,-,0,Soak,,"
     local from, to = open("Boss,0,0,E;All,0,8,THMR", soak .. ";" .. soak), open("Boss,0,0,E;All,0,8,THMR", soak)
@@ -2589,6 +2596,15 @@ test("roles, chat and names after the fifth review", function()
     open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", many()); UI.names = { J1 = "Test Player", J2 = "Lea Der" }
     send(); UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); UI:Undo(); advance(60)
     assert(not UI.sending and (WowCoachPlanDB.last["1"] or {}).J1 ~= "Lea Der")
+    -- An Undo after the send, of a change made during it.
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", many()); UI.names = { J1 = "Test Player", J2 = "Lea Der" }
+    UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); send(); advance(2); assert(UI.sending)
+    UI:Change(function(doc) P.Edit.Set(doc.jobs[1], 5, "Now") end); advance(60); assert(not UI.sending); UI:Undo()
+    assert(UI:Open(UI.plan.text)); assert(UI.names.J1 == "Lea Der", tostring(UI.names.J1))
+    -- A choice for another boss meanwhile.
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", many()); UI.names = { J1 = "Lea Der", J2 = "Rai Der" }
+    send(); assert(UI:Open(planText(ns, "WC1~2~1~Other~0.2.0.3~Boss,0,0,E;All,0,8,THMR~~Wave,,,~1,-,0,Kick,,"))); UI:Pick("J1", "Rai Der")
+    advance(60); assert(WowCoachPlanDB.last["1"].J1 == "Lea Der")
     -- Somebody picked during the send is the later choice, on any plan.
     open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,", many()); UI.names = { J1 = "Test Player" }
     send(); UI:Pick("J1", "Rai Der"); advance(60); assert(WowCoachPlanDB.last["1"].J1 == "Rai Der")

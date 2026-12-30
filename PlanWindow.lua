@@ -287,7 +287,7 @@ function UI:Open(text)
     local last = db().last[key]
     self.history[1] = { text = before, names = self.plan and self.plan.text == before and self.names or nil, last = last, base = type(saved.base) == "string" and saved.base or before, other = true }
     db().last[key] = UI.Carry(own, plan, last)
-    if self.out then self.out.keep = nil end
+    self:Unkeep(plan)
   end
   self.names = Plan.Fill(plan, self.raid, nil, db().last[tostring(plan.encounter)])
   self:Keep(plan, base)
@@ -303,11 +303,21 @@ function UI:Keep(plan, base)
   for key in pairs(db().last) do if not db().plans[key] then db().last[key] = nil end end
 end
 
+-- The names a running send will keep for next week, if it is this boss's plan.
+function UI:OnTheWay(plan)
+  local out = self.out
+  return out and out.plan.encounter == plan.encounter and out.keep or nil
+end
+
+function UI:Unkeep(plan)
+  if self:OnTheWay(plan) then self.out.keep = nil end
+end
+
 function UI:Remember()
   local saved, names = db(), {}
   for seat, name in pairs(self.names) do names[seat] = name end
   saved.last[tostring(self.plan.encounter)] = names
-  if self.out then self.out.keep = nil end   -- a later choice
+  self:Unkeep(self.plan)   -- a later choice
 end
 
 -- What everybody was sent, as one text: a later change shows as a difference.

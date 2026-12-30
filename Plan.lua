@@ -552,7 +552,8 @@ end
 
 -- Raid chat, for people without the addon: one moment a line, cut at a comma,
 -- and inside a long part between two letters.
-function Plan.ChatLines(plan, names, show)
+-- short: too many lines with whole headings, so long ones are cut.
+function Plan.ChatLines(plan, names, show, short)
   show = show or function(name) return name end
   local out = { (cut("WowCoach plan: " .. plan.boss, Plan.CHAT_SIZE)) }
   for _, moment in ipairs(plan.moments) do
@@ -582,7 +583,7 @@ function Plan.ChatLines(plan, names, show)
     if moment.note ~= "" then add(moment.note) end
     -- What doesn't fit whole gets its number, so two long ones stay two.
     local head = moment.title .. (moment.when ~= "" and " (" .. moment.when .. ")" or "")
-    if #head > 160 and #head + 2 + longest > Plan.CHAT_SIZE then head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 80) .. "...)" or "") .. " #" .. moment.row end
+    if #head > 160 and (short or #head + 2 + longest > Plan.CHAT_SIZE) then head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 80) .. "...)" or "") .. " #" .. moment.row end
     head = head .. ": "
     local line, empty = head, true
     for _, part in ipairs(parts) do
@@ -600,6 +601,7 @@ function Plan.ChatLines(plan, names, show)
     end
     if not empty then out[#out + 1] = line end
   end
+  if not short and #out > Plan.MAX_LINES then return Plan.ChatLines(plan, names, show, true) end
   return out
 end
 
