@@ -24,7 +24,7 @@ local function fakeFrame()
     if k == "GetChecked" then return function(self) return self.checked end end
     if k == "GetPoint" then return function() return "TOP", nil, "TOP", 10, -50 end end
     if k == "SetPoint" then return function(self, ...) self.point = { ... } end end
-    if k == "CreateTexture" or k == "CreateFontString" then return function() return fakeFrame() end end
+    if k == "CreateTexture" or k == "CreateFontString" or k == "CreateLine" then return function() return fakeFrame() end end
     return function() end
   end })
 end
@@ -1373,6 +1373,23 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   -- The second moment moves the group.
   main.steps.cells[3].scripts.OnClick()
   assert(main.now:GetText():find("Move", 1, true) and main.mapNote:GetText():find("Group: go about 15 yards", 1, true), main.mapNote:GetText())
+  -- Everybody in one place is one marker with all of them, not three on top of
+  -- each other; apart again, each group has its own.
+  local stack = "WC1~2~1~Stack Boss~2.3.4.5~Boss,0,0,E;Tank,0,8,T;Close,0,-14,HM;Far,20,-14,R~~All in,0:10,,,2:5:5+3:5:5+4:5:5~"
+  assert(ns.PlanUI:Open(stack .. "~" .. ns.Plan.Check(stack)))
+  local function counts()
+    local out = {}
+    for _, d in ipairs(main.map.dots) do
+      local n = d.count.shown and d.count:GetText()
+      if n and n ~= "" then out[#out + 1] = n .. " " .. d.text:GetText() end
+    end
+    table.sort(out)
+    return table.concat(out, "|")
+  end
+  ns.PlanUI:Refresh()
+  assert(counts() == "2 Tank|5 Far|7 Close", counts())
+  main.steps.cells[2].scripts.OnClick()
+  assert(counts() == "14 Tank, Close, Far", counts())
   dot.scripts.OnClick(dot, "LeftButton")
   assert(not main.shown, "a second click closes it")
   assert(not world.logging)

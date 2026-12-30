@@ -670,7 +670,7 @@ local function map(parent, width, height, top, bottom, near)
   end
 
   function m:Draw(plan, mine, moment, moves)
-    local all, paths = {}, {}
+    local all, paths, groups = {}, {}, {}
     for _, s in ipairs(plan.spots) do
       local p, people, first = Plan.Stand(s, moment), 0, nil
       for _, role in ipairs(Plan.ROLES) do
@@ -684,7 +684,22 @@ local function map(parent, width, height, top, bottom, near)
         paths[#paths + 1] = { s, p }
         all[#all + 1] = { x = s.x, y = s.y, ghost = true, label = "" }
       end
-      all[#all + 1] = { label = s == mine and "You" or s.label, x = p.x, y = p.y, here = s == mine, moved = moved, color = ROLE_COLOR[first or ""], count = people > 0 and people or nil }
+      local here = s == mine
+      -- Groups that stand in one place are one marker with everybody in it.
+      local with
+      for _, g in ipairs(groups) do
+        if (g.x - p.x) ^ 2 + (g.y - p.y) ^ 2 < 1 then with = with or g end
+      end
+      if with then
+        with.label = here and "You, " .. with.label or with.label .. ", " .. s.label
+        with.here, with.moved = with.here or here, with.moved or moved
+        people = people + (with.count or 0)
+        with.count = people > 0 and people or nil
+        if with.color ~= ROLE_COLOR[first or ""] then with.color = nil end
+      else
+        with = { label = here and "You" or s.label, x = p.x, y = p.y, here = here, moved = moved, color = ROLE_COLOR[first or ""], count = people > 0 and people or nil }
+        groups[#groups + 1], all[#all + 1] = with, with
+      end
     end
     table.sort(all, function(a, b) return (a.here and 2 or a.ghost and 0 or 1) < (b.here and 2 or b.ghost and 0 or 1) end)
     for _, e in ipairs(#plan.enemies > 0 and plan.enemies or { { label = "Boss", x = 0, y = 0 } }) do
@@ -702,7 +717,7 @@ local function map(parent, width, height, top, bottom, near)
       if to.from then paths[#paths + 1] = { to.from, to } end
     end
     -- The same part of the room at every moment: the map never jumps.
-    local least = near and 20 or 12
+    local least = near and 14 or 12
     local minX, maxX, minY, maxY = -least, least, -least, least
     local function fit(p)
       minX, maxX = math.min(minX, p.x), math.max(maxX, p.x)
@@ -760,7 +775,7 @@ local function map(parent, width, height, top, bottom, near)
     local names = {}
     for i, s in ipairs(all) do
       local d = pin(i)
-      local size = s.boss and 34 or s.ghost and 12 or s.own and 16 or 26
+      local size = s.boss and (near and 26 or 34) or s.ghost and 12 or s.own and 16 or near and 22 or 26
       local color = s.friend and { 0.3, 0.8, 0.45 } or (s.here or s.own or s.number or s.moved) and ORANGE or s.color or { 0.72, 0.75, 0.8 }
       local skull = s.boss and not s.friend
       d.dot:SetTexture(skull and SKULL or DISC)
@@ -797,7 +812,7 @@ local function map(parent, width, height, top, bottom, near)
           for _, p in ipairs(all) do
             if p ~= s then
               local px, py = at(p)
-              local r = p.boss and 19 or p.ghost and 7 or 15
+              local r = p.boss and (near and 15 or 19) or p.ghost and 7 or near and 13 or 15
               covers(px - r, py + r, px + r, py - r)
             end
           end
@@ -805,7 +820,10 @@ local function map(parent, width, height, top, bottom, near)
           if lx < 6 or lx + long > width - 6 or ly > -top + 16 or ly - 14 < -height + 4 then bad = bad + 5000 end
           if not least or bad < least then best, least = { side, lx, ly, lx + long, ly - 14 }, bad end
         end
-        names[#names + 1] = { best[2], best[3], best[4], best[5] }
+        -- The card says the boss's name above the map: rather none here than
+        -- one across another.
+        if near and s.boss and #plan.enemies < 2 and least >= 40 then d.text:SetText("")
+        else names[#names + 1] = { best[2], best[3], best[4], best[5] } end
         d.text:ClearAllPoints()
         d.text:SetPoint("TOPLEFT", over, "TOPLEFT", best[2], best[3])
       end
@@ -1123,10 +1141,31 @@ function UI:Step(by)
   self:Refresh()
 end
 
+-- The largest size at which the longest word of a title still fits its cell.
+local function fitting(probe, title, room)
+  local size = 12
+  pcall(function()
+    local file = probe:GetFont()
+    for word in title:gmatch("%S+") do
+      probe:SetText(word)
+      while size > 8 do
+        probe:SetFont(file, size, "")
+        if probe:GetStringWidth() <= room then break end
+        size = size - 1
+      end
+    end
+  end)
+  return size
+end
+
 -- One cell for each moment. An orange dot marks a moment at which somebody moves.
 function UI:DrawSteps(views)
   local steps = self.main.steps
   local width = LEFT / #views
+  if not steps.probe then
+    steps.probe = words(steps, "GameFontHighlight", nil, 12)
+    steps.probe:Hide()
+  end
   for i, moment in ipairs(views) do
     local cell = steps.cells[i]
     if not cell then
@@ -1144,7 +1183,7 @@ function UI:DrawSteps(views)
       cell.move:SetTexture(DISC)
       cell.move:SetVertexColor(ORANGE[1], ORANGE[2], ORANGE[3])
       cell.move:SetSize(6, 6)
-      cell.move:SetPoint("TOPRIGHT", -5, -6)
+      cell.move:SetPoint("TOPRIGHT", -4, -5)
       cell:SetScript("OnClick", safe(function()
         self.view = i
         self:Refresh()
@@ -1161,8 +1200,11 @@ function UI:DrawSteps(views)
     cell:SetSize(width, STEPS)
     cell:ClearAllPoints()
     cell:SetPoint("TOPLEFT", (i - 1) * width, 0)
-    cell.text:SetWidth(width - 14)
-    cell.text:SetText(moment and moment.title or "Setup")
+    local title = moment and moment.title or "Setup"
+    local size = fitting(steps.probe, title, width - 8)
+    pcall(function() cell.text:SetFont((cell.text:GetFont()), size, "") end)
+    cell.text:SetWidth(width - 6)
+    cell.text:SetText(title)
     cell.back:SetShown(on)
     cell.line:SetShown(on)
     local moved = moment and next(moment.moves) ~= nil or false
@@ -1325,7 +1367,7 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   local c = self[key]
   if not c then
     c = window(check and "WowCoachPlanCheck" or "WowCoachPlanCard", 420, 420)
-    c.map = map(c, 420, 230, 76, 30, true)
+    c.map = map(c, 420, 230, 72, 26, true)
     c.map:SetPoint("TOPLEFT")
     local head = CreateFrame("Frame", nil, c)
     head:SetPoint("TOPLEFT")
