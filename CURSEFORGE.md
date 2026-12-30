@@ -21,6 +21,7 @@ Type **/wowcoach**, or find **WowCoach Logger** in the game's AddOns settings (a
 - `/wowcoach status`: what it's doing and how it's set up.
 - `/wowcoach start` and `/wowcoach stop`: record or stop right now.
 - `/wowcoach mode auto | ask | off`
+- `/wowcoach plan`: open a raid plan you copied from the website. `/wowcoach myjob` shows your own job again.
 - `/wowcoach help`
 - Bind a key to start and stop recording in the game's Key Bindings, under AddOns.
 
@@ -30,4 +31,4 @@ Your log is in the game's `Logs` folder. Upload it at **forever.wowcoach.gg** fo
 
 ## Safe and light
 
-The addon turns the game's combat log on and off, and can turn on the Advanced Combat Logging setting (you can switch that off in its options). To decide when, it watches which zone you're in, when you die and come back, when combat ends, and boss kills and wipes for the recap. It doesn't read your log, sends nothing anywhere, and doesn't touch your other addons.
+The addon turns the game's combat log on and off, and can turn on the Advanced Combat Logging setting (you can switch that off in its options). To decide when, it watches which zone you're in, when you die and come back, when combat ends, and boss kills and wipes for the recap. It doesn't read your log and doesn't touch your other addons. It sends something in one case only: a raid leader or assistant opens a raid plan and presses the button that shows everyone their job. That goes to the people in your raid, whose addon answers that it arrived. Never during a fight, and nowhere else.

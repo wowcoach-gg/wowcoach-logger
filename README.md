@@ -6,7 +6,11 @@ What players see on CurseForge is in [CURSEFORGE.md](CURSEFORGE.md). Changes are
 
 ## What it does in the game
 
-It calls `LoggingCombat`, may set the `advancedCombatLogging` setting (players can turn that off), reads `GetInstanceInfo` and `UnitIsDeadOrGhost`, and counts `ENCOUNTER_END` and `PLAYER_DEAD` for the end-of-run recap. `Bindings.xml` adds one key binding. It never reads the log, has no network access, and stores only its own settings (`WowCoachLoggerDB`) and per-character state (`WowCoachLoggerCharDB`).
+It calls `LoggingCombat`, may set the `advancedCombatLogging` setting (players can turn that off), reads `GetInstanceInfo` and `UnitIsDeadOrGhost`, and counts `ENCOUNTER_END` and `PLAYER_DEAD` for the end-of-run recap. `Bindings.xml` adds one key binding. It never reads the log, has no network access, and stores only its own settings (`WowCoachLoggerDB`), per-character state (`WowCoachLoggerCharDB`) and the last raid plan with its names (`WowCoachPlanDB`).
+
+### Raid plans
+
+`/wowcoach plan` opens a plan made on the website, pasted as one line of text. `Plan.lua` reads and checks it, `PlanWindow.lua` draws it. A plan names seats (Tank 1, Healer 1); the addon fills them from the raid group and the leader can change any name. A leader or assistant can show everybody with the addon their job. That uses addon messages inside the raid group, only when the button is pressed and never in a fight; each raider's addon answers that the plan arrived. Every value in a received plan is checked, and only the leader or an assistant can send one. If several of them send, the later plan counts for everybody, in the same second the raid leader's; a plan that breaks off on the way counts for nobody. Nothing in a plan is ever run as code, and colour codes, links and pictures are taken out. A job that fits nobody stays in the list as an open job, and the leader is asked before sending. If a window or the map can't be drawn, the same words come in the raider's own chat window. `/wowcoach plancheck` tries every game call this needs and says which ones work; run it first after a big game update.
 
 ## Development
 

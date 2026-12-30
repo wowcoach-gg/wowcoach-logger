@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Raid plans: copy a plan from the website, type `/wowcoach plan` and paste it. Every job gets somebody whose class can do it, you change any name you like, and one button shows each raider with the addon their own job and place.
+- Somebody leaves: one seat changes, the window says who takes what, and only the people whose job changed see their card again.
+- If the leader and an assistant both send a plan, everybody ends up with the same one, and the window says whose.
+- For people without the addon, a second button posts the jobs in raid chat.
+- `/wowcoach myjob` shows your job again. Everything closes when a fight starts.
+
 ## 1.0.0
 
 - Records a combat log in dungeons and raids, and stops after you leave.

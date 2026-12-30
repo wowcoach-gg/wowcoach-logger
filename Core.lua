@@ -1,5 +1,6 @@
 -- WowCoach Logger: turns the combat log on where the player wants it and off
--- again when they leave. It never reads the log and sends nothing anywhere.
+-- again when they leave. It never reads the log. This file sends nothing anywhere;
+-- PlanWindow.lua sends a raid plan to your group when the leader presses a button.
 -- It calls LoggingCombat, may change the advancedCombatLogging setting, and
 -- listens to encounter and death events for the end-of-run recap.
 
@@ -835,13 +836,14 @@ function WCL:Slash(input)
   command = (command or ""):lower()
   rest = (rest or ""):lower()
 
+  if ns.PlanUI and ns.PlanUI:Command(command) then return end
   if command == "" or command == "options" or command == "config" then
     self:OpenOptions()
   elseif command == "status" then
     sayAlways(self:StatusText())
     if self.supported then sayAlways(self:SettingsSummary()) end
   elseif command == "help" or command == "?" then
-    sayAlways("/wowcoach opens the options. /wowcoach status shows what it's doing. /wowcoach start and /wowcoach stop record or stop right now. /wowcoach mode auto, ask or off changes when it records. You can also bind a key to start and stop under Key Bindings > AddOns.")
+    sayAlways("/wowcoach opens the options. /wowcoach status shows what it's doing. /wowcoach start and /wowcoach stop record or stop right now. /wowcoach mode auto, ask or off changes when it records. /wowcoach plan opens the raid plan and /wowcoach myjob shows your job. You can also bind a key to start and stop under Key Bindings > AddOns.")
   elseif not self.supported then
     sayAlways(self:StatusText())
   elseif command == "start" or command == "on" then

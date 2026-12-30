@@ -4,7 +4,7 @@
 ## Author: WowCoach, LLC
 ## Version: @project-version@
 ## Category: Combat
-## SavedVariables: WowCoachLoggerDB
+## SavedVariables: WowCoachLoggerDB, WowCoachPlanDB
 ## SavedVariablesPerCharacter: WowCoachLoggerCharDB
 ## IconTexture: Interface\Icons\INV_Misc_Note_01
 ## AddonCompartmentFunc: WowCoachLogger_OnCompartmentClick
@@ -13,3 +13,5 @@
 
 Core.lua
 Options.lua
+Plan.lua
+PlanWindow.lua
