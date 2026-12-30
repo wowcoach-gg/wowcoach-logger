@@ -1374,6 +1374,50 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   for _, key in ipairs(kept) do _G[key] = before[key] end
 end)
 
+-- All files first, then the game says the addon is loaded, as in a real start.
+local function start(build)
+  local before = _G.GetBuildInfo
+  _G.GetBuildInfo = function() return "", "", "", build end
+  _G.UnitName, _G.UnitClass = function() return "Test", "Player" end, function() return "Warrior", "WARRIOR" end
+  _G.GameTooltip = fakeFrame()
+  local lines, ns = {}, {}
+  GameTooltip.AddLine = function(_, line) table.insert(lines, line) end
+  _G.WowCoachLoggerDB, _G.WowCoachLoggerCharDB, _G.WowCoachPlanDB = nil, nil, nil
+  for _, file in ipairs({ "Core.lua", "Options.lua", "Plan.lua", "PlanWindow.lua" }) do assert(loadfile(ADDON_DIR .. file))("WowCoachLogger", ns) end
+  local planEvents = ns.PlanUI.eventFrame
+  planEvents.UnregisterAllEvents = function(self) self.events = {} end
+  ns.WCL.eventFrame.scripts.OnEvent(ns.WCL.eventFrame, "ADDON_LOADED", "WowCoachLogger")
+  _G.GetBuildInfo = before
+  return ns, planEvents, lines
+end
+
+test("Retail has no raid plans yet: a click records, and nothing of the planner runs", function()
+  reset()
+  local ns, planEvents, lines = start(120107)
+  local WCL, dot = ns.WCL, ns.WCL.minimapDot
+  assert(not ns.PlanUI and not next(planEvents.events))
+  dot.scripts.OnClick(dot, "LeftButton"); assert(world.logging)
+  dot.scripts.OnClick(dot, "LeftButton"); assert(not world.logging)
+  WCL:ShowDotTooltip()
+  local tip = table.concat(lines, "|")
+  assert(tip:find("|Click to start or stop recording.", 1, true) and not tip:find("raid plan", 1, true), tip)
+  world.chat = {}; SlashCmdList.WOWCOACHLOGGER("help"); assert(not chatHas("plan"))
+  world.chat = {}; SlashCmdList.WOWCOACHLOGGER("plan"); assert(chatHas("unknown command"))
+end)
+
+test("Forever keeps the planner: a click opens it and Shift-click records", function()
+  reset()
+  local ns, planEvents, lines = start(16001)
+  local WCL, dot = ns.WCL, ns.WCL.minimapDot
+  assert(ns.PlanUI and planEvents.events.CHAT_MSG_ADDON)
+  dot.scripts.OnClick(dot, "LeftButton"); assert(ns.PlanUI.main.shown and not world.logging)
+  -- Its own close button, without the game's code for closing windows.
+  ns.PlanUI.main.close.scripts.OnClick(); assert(not ns.PlanUI.main.shown)
+  WCL:ShowDotTooltip()
+  assert(table.concat(lines, "|"):find("|Click: raid plan|Shift-click to start or stop recording.", 1, true))
+  SlashCmdList.WOWCOACHLOGGER("help"); assert(chatHas("/wowcoach plan"))
+end)
+
 local failed = 0
 for _, t in ipairs(tests) do
   local ok, err = pcall(t.fn)

@@ -4,10 +4,10 @@ WoW writes the files to your local `Logs` folder. WowCoach Logger never reads or
 
 ## See what’s recording
 
-Hover over the minimap icon to see the timer. Click for the raid plan or your own job, Shift-click to start or stop recording, right-click for settings, or drag the icon to move it.
+Hover over the minimap icon to see the timer. On WoW Forever, click for the raid plan or your own job and Shift-click to start or stop recording. On Retail, click to start or stop recording. Right-click for settings, or drag the icon to move it.
 
 - **Red** means recording. After you leave, the tooltip shows how much time is left.
-- **Amber** means you’re in a zone you selected for recording, but the log is off. Shift-click the icon to start recording.
+- **Amber** means you’re in a zone you selected for recording, but the log is off. Shift-click the icon to start recording, on either version.
 - **Grey** means idle.
 
 Prefer a timer on screen? Turn on the recording badge. You can hide the minimap icon and bind a key to toggle recording.
@@ -42,7 +42,7 @@ On both clients, visiting an instance adds it to the search list. Choose **Auto*
 - Turn on the optional exit prompt or type `/wowcoach keep` during the countdown to keep this log going until you stop it yourself.
 - If your UI provides LibDataBroker, you can use its display to see recording status and toggle logging.
 
-## Raid plans
+## Raid plans on WoW Forever
 
 Copy a plan from the website, click the minimap button or type `/wowcoach plan`, and paste it. The addon doesn't read your log or touch your other addons. It sends something in one case only: a raid leader or assistant opens a raid plan and presses the button that shows everyone their job. That goes to the people in the group, whose addon answers that it arrived. Never during a fight, and nowhere else.
 
@@ -50,7 +50,7 @@ Copy a plan from the website, click the minimap button or type `/wowcoach plan`,
 
 - `/wowcoach status` shows the current state, countdown and settings.
 - `/wowcoach start` and `/wowcoach stop` control recording.
-- `/wowcoach plan` opens the raid plan, `/wowcoach myjob` shows your own job.
+- `/wowcoach plan` opens the raid plan, `/wowcoach myjob` shows your own job (WoW Forever).
 - `/wowcoach help` lists the commands.
 
 ## Why is my log still running?

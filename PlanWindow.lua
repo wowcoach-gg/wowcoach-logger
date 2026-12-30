@@ -514,7 +514,10 @@ local function words(parent, font, color)
 end
 
 local function window(name, width, height)
-  local f = CreateFrame("Frame", name, UIParent)
+  -- Parented after it's made, and closed by ourselves: the controller interface
+  -- hooks the game's own way of doing both and can block us for it.
+  local f = CreateFrame("Frame", name)
+  f:SetParent(UIParent)
   f:SetSize(width, height)
   f:SetPoint("CENTER")
   f:SetFrameStrata("DIALOG")
@@ -533,6 +536,7 @@ local function window(name, width, height)
   local ok, close = pcall(CreateFrame, "Button", nil, f, "UIPanelCloseButton")
   if ok and close then
     close:SetPoint("TOPRIGHT", 0, -2)
+    close:SetScript("OnClick", function() f:Hide() end)
     f.close = close
   end
   f:Hide()

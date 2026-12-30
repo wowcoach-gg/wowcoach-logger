@@ -1175,7 +1175,7 @@ function WCL:ShowDotTooltip()
   if since then GameTooltip:AddLine("Recording for " .. formatElapsed(now() - since), 1, 1, 1) end
   local collected = OneForAllMinimapCollectorBar and self.minimapDot:GetParent() == OneForAllMinimapCollectorBar
   if ns.PlanUI then GameTooltip:AddLine("Click: " .. ns.PlanUI:ClickText(), 1, 1, 1, true) end
-  GameTooltip:AddLine("Shift-click to start or stop recording. Right-click for options.", 0.7, 0.7, 0.7, true)
+  GameTooltip:AddLine((ns.PlanUI and "Shift-click" or "Click") .. " to start or stop recording. Right-click for options.", 0.7, 0.7, 0.7, true)
   GameTooltip:AddLine(collected and "Shift + Alt + drag outside the bar to restore the minimap icon." or "Drag to move.", 0.7, 0.7, 0.7, true)
   GameTooltip:Show()
 end
@@ -1213,7 +1213,7 @@ function WCL:CreateMinimapDot()
   dot.light = light
 
   dot:SetScript("OnClick", safe(function(_, button)
-    if button ~= "RightButton" and IsShiftKeyDown and IsShiftKeyDown() then
+    if button ~= "RightButton" and (not ns.PlanUI or IsShiftKeyDown and IsShiftKeyDown()) then
       WCL:Slash(WCL:IsLogging() and "stop" or "start")
       WCL:ShowDotTooltip()
     else
@@ -1330,7 +1330,7 @@ function WCL:Slash(input)
     sayAlways(self:StatusText())
     if self.supported then sayAlways(self:SettingsSummary()) end
   elseif command == "help" or command == "?" then
-    sayAlways("/wowcoach opens the options. /wowcoach status shows what it's doing. /wowcoach start and /wowcoach stop record or stop right now. /wowcoach keep cancels the countdown. /wowcoach mode auto, ask or off changes when it records. /wowcoach plan opens the raid plan and /wowcoach myjob shows your job. You can also bind a key to start and stop under Key Bindings > AddOns.")
+    sayAlways("/wowcoach opens the options. /wowcoach status shows what it's doing. /wowcoach start and /wowcoach stop record or stop right now. /wowcoach keep cancels the countdown. /wowcoach mode auto, ask or off changes when it records. " .. (ns.PlanUI and "/wowcoach plan opens the raid plan and /wowcoach myjob shows your job. " or "") .. "You can also bind a key to start and stop under Key Bindings > AddOns.")
   elseif not self.supported then
     sayAlways(self:StatusText())
   elseif command == "keep" then
@@ -1448,7 +1448,17 @@ function WCL:SeedDifficulties()
   end
 end
 
+-- Raid plans are made for Forever only so far. On Retail nothing of them runs,
+-- and a click on the minimap button starts or stops recording.
+local function dropPlans()
+  local build = tonumber((select(4, GetBuildInfo()))) or 0
+  if not ns.PlanUI or (build >= 16000 and build < 17000) then return end
+  ns.PlanUI.eventFrame:UnregisterAllEvents()
+  ns.PlanUI = nil
+end
+
 function WCL:OnLoaded()
+  pcall(dropPlans)
   WowCoachLoggerDB = copyDefaults(WowCoachLoggerDB)
   self.db = WowCoachLoggerDB
   self:SeedDifficulties()
