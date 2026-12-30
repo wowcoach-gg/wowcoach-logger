@@ -1552,6 +1552,18 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   UI:Queue({ "chat" }, send, function(x) how = x end)
   assert(how == "fight" and not UI.sending, "chat lines never come later by themselves")
   _G.C_Timer = timer
+  -- The recording state, live, and the way to the logging settings.
+  UI:Show(); assert(main.recording:GetText() == "Not recording")
+  WCL:Slash("start"); assert(world.logging and main.recording:GetText() == "Recording")
+  WCL:Slash("stop"); assert(main.recording:GetText() == "Not recording")
+  local open, opened, gamepad = WCL.OpenOptions, 0, false
+  local uses = WCL.UsesGamepadUI
+  WCL.OpenOptions = function() opened = opened + 1 end
+  WCL.UsesGamepadUI = function() return gamepad end
+  main.logging.scripts.OnClick(); assert(opened == 1 and not main.shown, "the settings aren't hidden behind the plan")
+  UI:Show(); gamepad = true
+  main.logging.scripts.OnClick(); assert(opened == 2 and main.shown, "with a controller they don't open, so the plan stays")
+  WCL.OpenOptions, WCL.UsesGamepadUI = open, uses
   dot.scripts.OnClick(dot, "LeftButton")
   assert(not main.shown, "a second click closes it")
   assert(not world.logging)

@@ -1311,8 +1311,22 @@ function UI:Build()
   foot:SetFrameLevel((f:GetFrameLevel() or 1) + 25)
   f.status = words(foot, "GameFontHighlight", { 0.78, 0.78, 0.8 }, 12)
   f.status:SetPoint("LEFT", 22, 0)
-  f.status:SetWidth(WIDTH - 44)
+  f.status:SetWidth(WIDTH - 310)
   f.status:SetWordWrap(false)
+
+  -- The combat log: whether it records now, and the way to its options.
+  local log = ns.WCL
+  if log then
+    f.logging = button(foot, "Logging settings", 118, false, function()
+      if not log:UsesGamepadUI() then f:Hide() end
+      log:OpenOptions()
+    end)
+    f.logging:SetHeight(24)
+    f.logging:SetPoint("RIGHT", -18, 0)
+    f.recording = words(foot, "GameFontHighlight", GREY, 12)
+    f.recording:SetPoint("RIGHT", f.logging, "LEFT", -12, 0)
+    log:OnChange(function() self:ShowRecording() end)
+  end
 
   -- Darkens the window while a card is open. A click on it closes the card.
   f.veil = CreateFrame("Button", nil, f)
@@ -1480,6 +1494,15 @@ function UI:ShowPlans(show)
 end
 
 -- Nothing is said during a fight: the last word comes after it.
+function UI:ShowRecording()
+  local f = self.main
+  if not f or not f.recording then return end
+  local on = ns.WCL:IsLogging()
+  f.recording:SetText(on and "Recording" or "Not recording")
+  local color = on and { 1, 0.45, 0.4 } or GREY
+  f.recording:SetTextColor(color[1], color[2], color[3])
+end
+
 function UI:Held()
   return inFight() and "The plan goes out as soon as the fight is over."
     or "The plan is waiting: the game holds addon messages back right now. It goes out by itself."
@@ -1745,6 +1768,7 @@ function UI:Show()
   self:RaidChanged()
   self:Refresh()
   self:ShowPlans(not self.plan)
+  self:ShowRecording()
   self:Status(self.held and self:Held() or self.sending and "Sending..." or "")
   if not self.sending and not self:Behind() then self:ShowHave() end
   if self.deaf then self:Status("The game didn't let WowCoach use its message channel, so sending won't work. Turn off an addon you don't need and reload.") end
