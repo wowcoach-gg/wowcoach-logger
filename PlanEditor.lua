@@ -145,8 +145,12 @@ function UI:Undo()
   local was = self.history and table.remove(self.history)
   local plan = was and Plan.Read(was.text)
   if not plan then return self:Status("There is nothing to undo.") end
-  last(plan, was.keep and was.out.done and was.keep or was.last or {})
-  if was.keep and was.out == self.out then self.out.keep = was.keep end
+  -- The names kept for next week change only if jobs changed places: after any
+  -- other change they still belong to the same rows.
+  if was.kept or was.given or was.other or #plan.jobs ~= #self.plan.jobs then
+    last(plan, was.keep and was.out.done and was.keep or was.last or {})
+    if was.keep and was.out == self.out then self.out.keep = was.keep end
+  end
   local saved = WowCoachPlanDB.plans[tostring(plan.encounter)]
   if was.base and saved then saved.base = was.base end   -- another plan was pasted over this one
   self:Reframe()

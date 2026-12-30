@@ -2605,6 +2605,22 @@ test("roles, chat and names after the fifth review", function()
     open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Soak,,", many()); WowCoachPlanDB.last["1"] = { J1 = "Lea Der" }; UI.names = { J1 = "Test Player" }
     send(); advance(2); assert(UI.sending); UI:Change(function(doc) P.Edit.Set(doc.jobs[1], 5, "Now") end)
     fire("GROUP_LEFT", 1); assert(not UI.sending); fire("GROUP_ROSTER_UPDATE"); UI:Undo(); assert(WowCoachPlanDB.last["1"].J1 == "Lea Der")
+    -- A failed send, a second one that works, then Undo of a word changed during the first.
+    world.rank = { 2, 1, 0 }; fire("GROUP_ROSTER_UPDATE")
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Soak,,", many()); WowCoachPlanDB.last["1"] = { J1 = "Lea Der" }; UI.names = { J1 = "Test Player" }
+    send(); advance(2); assert(UI.sending); UI:Change(function(doc) P.Edit.Set(doc.jobs[1], 5, "Now") end)
+    fire("GROUP_LEFT", 1); fire("GROUP_ROSTER_UPDATE"); UI.names = { J1 = "Test Player" }; send(); advance(60); assert(not UI.sending)
+    assert(WowCoachPlanDB.last["1"].J1 == "Test Player"); UI:Undo(); assert(WowCoachPlanDB.last["1"].J1 == "Test Player")
+    -- A job deleted during the send, brought back after it: arrived, then failed.
+    for _, arrives in ipairs({ true, false }) do
+      world.rank = { 2, 1, 0 }; fire("GROUP_ROSTER_UPDATE")
+      open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", many())
+      WowCoachPlanDB.last["1"] = { J1 = "Old One", J2 = "Old Two" }; UI.names = { J1 = "Rai Der", J2 = "Lea Der" }
+      send(); advance(2); assert(UI.sending); UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end)
+      if arrives then advance(60) else fire("GROUP_LEFT", 1); fire("GROUP_ROSTER_UPDATE") end
+      assert(not UI.sending); UI:Undo(); local kept = WowCoachPlanDB.last["1"]
+      assert(kept.J1 == (arrives and "Rai Der" or "Old One") and kept.J2 == (arrives and "Lea Der" or "Old Two"), kept.J1)
+    end
     -- Undone while it is still on its way: the rows of that version count.
     open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", many()); UI.names = { J1 = "Rai Der", J2 = "Lea Der" }
     send(); UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); UI:Undo(); advance(60)
