@@ -595,15 +595,22 @@ function WCL:Start(placeName, options)
   self:HideAsk()
   if self:IsLogging() then return true end
   self:PrepareAdvanced()
-  -- Never claim a log that was already running: find out first.
-  if not self.known and self:CallGame() then self:Notify() return true end
+  -- Never claim a log that was already running: find out first, also after a
+  -- wait, when the player or another addon may have started one meanwhile.
+  local off = self.known
+  if options.again or not off then
+    local on = self:CallGame()
+    if on then self:Notify() return true end
+    off = on == false
+  end
   local started
-  if self.known then started = self:SetLogging(true) end
+  if off then started = self:SetLogging(true) end
   if started == nil then
     local _, _, key = self:CurrentPlace()
     self:RetryLater(function()
       local instanceType, _, here = self:CurrentPlace()
       if options.by == "player" or (here == key and (self:RecordingMode(instanceType) == "auto" or (options.agreed and self:Wants(instanceType)))) then
+        options.again = true
         self:Start(placeName, options)
       end
     end)

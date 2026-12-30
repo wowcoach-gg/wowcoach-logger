@@ -12,7 +12,7 @@ If you used a test version called WowCoach Logger, delete its `WowCoachLogger` f
 - The plan lies on the game's own picture of the boss room. Click through the fight: the map shows who goes where, and the list shows who has a job then.
 - Edit everything in the game: drag groups, draw arrows, lines, circles, words and raid signs, and change phases, notes, jobs and groups. Undo takes changes back, and Start over returns to the plan you pasted.
 - One button shows each raider with the addon their own job and place. If somebody leaves, one seat changes, and only the people whose job changed see their card again.
-- Somebody who misses part of a plan, joins later or reloads gets it by itself. A fight in the middle of sending only pauses it.
+- The addon of somebody who misses part of a plan, joins later or reloads asks for it again. A fight in the middle of sending only pauses it.
 - A second button posts the jobs in raid chat for people without the addon.
 - Copy the plan as one line with all your changes and drawings, without anybody's name.
 - Every plan you open is kept, one per boss.

@@ -21,6 +21,7 @@ local AGAIN = 20            -- seconds between two repeats of a whole plan
 local HOLD = 3              -- seconds between two looks whether a fight or a lock is over
 local LONGEST = 900         -- seconds a plan on its way waits for that
 local TRIES = 6             -- times one piece is sent again when the game says "too fast"
+local KEPT = 21600          -- seconds a sent plan can be sent again after a reload
 local ROWS = 9              -- seats shown at once in the leader's window
 local CARD = 640            -- the tallest a card gets
 local PEN = { ORANGE, { 0.95, 0.27, 0.22 }, { 0.36, 0.85, 0.4 }, { 0.35, 0.65, 1 }, WHITE }  -- colours of drawings
@@ -110,6 +111,17 @@ local function db()
   end
   return WowCoachPlanDB
 end
+
+-- Saved lists don't grow for ever: the ones used longest ago go.
+local function tidy(list, most)
+  local all = {}
+  for key, value in pairs(list) do all[#all + 1] = { key = key, at = type(value) == "table" and tonumber(value.at) or 0 } end
+  if #all <= most then return end
+  table.sort(all, function(a, b) return a.at > b.at end)
+  for i = most + 1, #all do list[all[i].key] = nil end
+end
+
+local function serverTime() return GetServerTime and GetServerTime() or time and time() or 0 end
 
 local function mayLead()
   if IsInGroup and IsInGroup() then
@@ -222,7 +234,9 @@ end
 function UI:Keep(plan, base)
   self.plan = plan
   db().text = plan.text
-  db().plans[tostring(plan.encounter)] = { text = plan.text, base = base, boss = plan.boss, at = GetServerTime and GetServerTime() or time and time() or 0 }
+  db().plans[tostring(plan.encounter)] = { text = plan.text, base = base, boss = plan.boss, at = serverTime() }
+  tidy(db().plans, 60)
+  for key in pairs(db().last) do if not db().plans[key] then db().last[key] = nil end end
 end
 
 function UI:Remember()
@@ -248,6 +262,12 @@ end
 -- what. Nothing goes to the raid until the leader sends it.
 function UI:RaidChanged()
   self:ReadRaid()
+  -- Who left has no card any more, even if they come back.
+  for _, sent in ipairs({ self.mine or {}, self.out }) do
+    for name in pairs(sent.have or {}) do
+      if name ~= me() and not self:Person(name) then sent.have[name], sent.said[name] = nil, nil end
+    end
+  end
   if self.plan and self.leading and not inFight() then
     local before = self.names
     self.names = Plan.Fill(self.plan, self.raid, before, db().last[tostring(self.plan.encounter)])
@@ -263,7 +283,8 @@ function UI:Pick(seat, name)
   local names, cannot = Plan.Put(self.plan, self.raid, self.names, seat, name)
   if cannot then return self:Status(self:Say(name) .. " can't do this with their class: " .. cannot.label .. ". Nothing changed.") end
   self.names = names
-  db().roles[name] = { role = person.role, game = person.game }
+  db().roles[name] = { role = person.role, game = person.game, at = serverTime() }
+  tidy(db().roles, 400)
   person.guess = false
   self:Remember()
   self:Refresh()
@@ -373,7 +394,8 @@ function UI:RestoreSent()
   local sent = db().sent
   if self.mine or type(sent) ~= "table" or sent.by ~= me() or type(sent.names) ~= "table" or not mayLead() then return end
   local plan = Plan.Read(sent.text)
-  if not plan or not Plan.GoodId(sent.id, GetServerTime and GetServerTime() or time()) then return end
+  local now = serverTime()
+  if not plan or not Plan.GoodId(sent.id, now) or now - tonumber(sent.id:match("(%d%d%d%d%d%d%d%d%d%d)%x%x%x%x%x%x%x%x$")) > KEPT then return end
   local names = {}
   for seat, name in pairs(sent.names) do
     if type(seat) == "string" and type(name) == "string" and #Plan.JobsOf(plan, seat) > 0 then names[seat] = name end
@@ -527,7 +549,7 @@ function UI:Post()
     if chat(line, channel()) == false then return false end
   end, function(how)
     self:Status(how == "all" and "Posted in " .. channel():lower() .. " chat." or how == "fight" and "A fight started, so the rest was not posted."
-      or how == "changed" and "The plan changed, so posting stopped. Raid chat may name old jobs."
+      or how == "changed" and "Posting stopped, because the plan, the group or your rank changed. Raid chat may name old jobs."
       or "The game refused the rest of the lines.")
   end, function()
     -- Another plan on the cards, somebody left, another name or boss: no old jobs in chat.
@@ -633,6 +655,8 @@ function UI:OnMessage(prefix, message, where, sender)
   local lost, pieces = message:match("^N:(%w+):([%d%.]+)$")
   if lost or message == "Q" then
     if self:RankOf(sender) and self.mine and (not lost or self.mine.from.id == lost) then
+      -- Whoever asks has no card right now.
+      if self.mine.have then self.mine.have[sender], self.mine.said[sender] = nil, nil end
       -- A real addon asks three times at most; a few more are for reloads.
       local asks = self.mine.asks or {}
       self.mine.asks = asks
@@ -664,6 +688,9 @@ function UI:OnMessage(prefix, message, where, sender)
   if not plan then
     return part and self:Want(sender, part)
   end
+  -- They may have lost the right to send since we last looked.
+  self:ReadRaid()
+  if (self:RankOf(sender) or 0) < 1 then return end
   -- The leader's game may write a name differently from ours.
   local seated = {}
   for seat, name in pairs(names) do
@@ -2059,7 +2086,7 @@ end
 -- jobs on a small map. It shows what was sent before the pull and never says when
 -- something happens: a wrong call in a fight is worse than none.
 function UI:ShowPull(encounter)
-  local mine = self.mine and not self.mine.over and self.mine or self.leading and self.plan and { plan = self.plan, names = self.names }
+  local mine = self.mine and not self.mine.over and self.mine or self.leading and mayLead() and self.plan and { plan = self.plan, names = self.names }
   if not db().pull or not mine or secret(encounter) or mine.plan.encounter ~= tonumber(encounter) then return end
   local p = self.pull
   if not p then
@@ -2258,7 +2285,7 @@ local HANDLERS = {
 }
 events:SetScript("OnEvent", safe(function(_, event, ...) HANDLERS[event](...) end))
 for event in pairs(HANDLERS) do pcall(events.RegisterEvent, events, event) end
-if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
+if SURNAMES and C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then  -- Forever only
   -- 0 and 1 mean it works; the game allows only so many of these at once.
   local ok, result = pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
   UI.deaf = not ok or result == false or (type(result) == "number" and result > 1)

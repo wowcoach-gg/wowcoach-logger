@@ -206,7 +206,7 @@ function Pad:EnterMap(touch)
   local map = UI.main.map
   map.pad = map.pad or { map:GetWidth() / 2, map:GetHeight() / 2 }
   self.map = touch
-  if self.frame.EnableGamePadStick then pcall(self.frame.EnableGamePadStick, self.frame, true) end
+  if not busy() then ask(self.frame.EnableGamePadStick, self.frame, true) end
 end
 
 function Pad:LeaveMap()
@@ -217,7 +217,7 @@ function Pad:LeaveMap()
   end
   self.map, self.sticks = nil, {}
   UI.main.map.pad = nil
-  if self.frame.EnableGamePadStick then pcall(self.frame.EnableGamePadStick, self.frame, false) end
+  if not busy() then ask(self.frame.EnableGamePadStick, self.frame, false) end
 end
 
 function Pad:Turn(root, by)
@@ -469,6 +469,7 @@ function Pad:Wake()
   if not root and not waiting then return end
   f:Show()
   ask(f.EnableGamePadButton, f, true)
+  if not self.map then ask(f.EnableGamePadStick, f, false) end
   -- The press that opened the window is still ours, not the game's.
   if not next(self.eaten) then pass(true) end
   self:Paint(root)

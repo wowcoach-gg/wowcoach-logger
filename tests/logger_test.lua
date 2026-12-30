@@ -1783,6 +1783,26 @@ test("plans: who is seated, and which plan counts", function()
   assert(P.Take(waiting, "Jim", parts[#parts], 1) and not next(waiting))
 end)
 
+test("over the limit: a log somebody else starts while we wait is never ours", function()
+  local WCL = load()
+  for i = 1, 5 do world.calls[i] = world.time end
+  WCL.known, WCL.logging = true, false
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(not world.logging and WCL.retry)
+  world.logging = true   -- a call our hook couldn't see the answer of
+  advance(25)
+  assert(world.starts == 0 and not WCL.state.startedByUs)
+end)
+
+test("over the limit: switched to Ask while we wait, so it asks", function()
+  local WCL = load()
+  for i = 1, 5 do world.calls[i] = world.time end
+  WCL.known, WCL.logging = true, false
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  WCL.db.mode = "ask"; advance(25)
+  assert(not world.logging and #world.popups > 0)
+end)
+
 -- A raid of three around the player, with the game's messages in world.sent.
 local function inRaid(fn)
   reset()
@@ -1857,10 +1877,16 @@ test("sending: only to the group it was meant for, by who may, and repeats have 
     assert(count("^P:") <= parts + 14, count("^P:"))
     local before = count("^P:"); UI:OnMessage("WOWCOACHPLAN", "Q", "RAID", "Lea-Der"); advance(20)
     assert(count("^P:") > before, "somebody else still gets one")
+    -- Who asks, or leaves, has no card right now.
+    UI:OnMessage("WOWCOACHPLAN", "G:" .. UI.mine.from.id, "RAID", "Rai-Der"); assert(UI.mine.have["Rai Der"])
+    UI:OnMessage("WOWCOACHPLAN", "Q", "RAID", "Rai-Der"); assert(not UI.mine.have["Rai Der"])
+    UI.mine.have["Gone Der"] = true; fire("GROUP_ROSTER_UPDATE"); assert(not UI.mine.have["Gone Der"] and UI.mine.have["Test Player"])
     -- After our own reload somebody who comes late still gets it.
     local id = UI.mine.from.id
     UI.mine = nil; fire("PLAYER_ENTERING_WORLD", false, true)
     assert(UI.mine and UI.mine.from.id == id and #UI.mine.parts == parts, "kept over a reload")
+    UI.mine = nil; world.time = world.time + 30000; fire("PLAYER_ENTERING_WORLD", false, true); assert(not UI.mine, "not the next day")
+    world.time = world.time - 30000
     UI.mine = nil; world.rank[1] = 0; fire("PLAYER_ENTERING_WORLD", false, true); assert(not UI.mine, "not without the right to send")
     world.rank[1] = 2; fire("GROUP_LEFT", 1); fire("PLAYER_ENTERING_WORLD", false, true); assert(not UI.mine, "nor in another group")
   end)
@@ -1876,6 +1902,13 @@ test("receiving: a plan from the future, a second copy, a card that isn't cut", 
     send(P.NewId(1, GetServerTime(), "Rai Der"), {}, "Rai-Der"); assert(not UI.mine, "only who may")
     send(P.NewId(1, GetServerTime(), "Lea Der"), { R1 = "Test Player", R2 = "Test" })
     assert(not UI.mine, "one person in two seats")
+    -- Demoted a moment ago, and we didn't hear of it yet.
+    local parts = P.Pack(P.Read(text), {}, P.NewId(1, GetServerTime(), "Lea Der"))
+    for i, part in ipairs(parts) do
+      if i == #parts then world.rank[2] = 0 end
+      UI:OnMessage("WOWCOACHPLAN", part, "RAID", "Lea-Der")
+    end
+    assert(not UI.mine); world.rank[2] = 2; fire("GROUP_ROSTER_UPDATE")
     -- The answer doesn't get out: the next copy of the plan is a reason to say it again.
     world.sendAnswer = 5
     local id = P.NewId(2, GetServerTime(), "Lea Der")
@@ -1904,6 +1937,21 @@ test("receiving: a plan from the future, a second copy, a card that isn't cut", 
     assert(card.height == 640 and card.over > 0 and card.more.shown)
     for _ = 1, 40 do card:Scroll(1) end
     assert(card.scrolled == card.over and not card.more.shown and not card:Scroll(1))
+  end)
+end)
+
+test("an ordinary raider's own draft is not on the small map, and saved lists have an end", function()
+  inRaid(function(UI, P, text, fire)
+    fire("GROUP_ROSTER_UPDATE"); UI:Show(); assert(UI:Open(text)); UI:Refresh()
+    WowCoachPlanDB.pull = true
+    UI:ShowPull(1); assert(not UI.pull)
+    world.rank = { 2, 0, 0 }; UI:ShowPull(1); assert(UI.pull and UI.pull.shown)
+    for i = 100, 180 do WowCoachPlanDB.plans[tostring(i)] = { text = "x", boss = "x", at = i }; WowCoachPlanDB.last[tostring(i)] = {} end
+    UI:Open(text)
+    local plans, last = 0, 0
+    for _ in pairs(WowCoachPlanDB.plans) do plans = plans + 1 end
+    for _ in pairs(WowCoachPlanDB.last) do last = last + 1 end
+    assert(plans == 60 and last <= 60 and WowCoachPlanDB.plans["1"] and WowCoachPlanDB.plans["180"] and not WowCoachPlanDB.plans["100"])
   end)
 end)
 

@@ -25,9 +25,9 @@ Copy a plan from the WowCoach website, type `/wowcoach plan` and paste it. The a
 - Post the jobs in raid chat for everybody else.
 - Copy the finished plan as one line of text to keep or pass on.
 
-Every plan you open is kept, one per boss, ready for next week. A small map with your own place can stay on screen during the fight. It's off until you switch it on.
+The last plans you opened are kept, one per boss, ready for next week. A small map with your own place can stay on screen during the fight. It's off until you switch it on.
 
-**What it sends:** messages about raid plans, only to your group, and never while you're in a fight. A plan goes out when a raid leader or assistant presses the button. By itself, the addon confirms that a plan arrived, asks for parts that got lost, and asks for the plan after you join a group or log in.
+**What it sends:** messages about raid plans, only to your group, and never while you're in a fight. A plan goes out when a raid leader or assistant presses the button. By itself, the addon confirms that a plan arrived, asks for parts that got lost, and asks for the plan after you join a group or log in. The addon of whoever sent it then sends it again. Everybody in the group with the addon gets the whole plan with all names on it; the card shows each raider their own part and the notes for the raid.
 
 ## Automatic combat logging
 
