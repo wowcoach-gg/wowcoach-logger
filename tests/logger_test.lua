@@ -2534,23 +2534,30 @@ test("roles, chat and names after the fifth review", function()
     assert(said:find("Kick = Ari (West), Soak = Ari (West)", 1, true), said)
     said = chat(open("Boss,0,0,E;All,0,8,THMR;West,-10,0,", "1,R1,3,Kick,,;1,R1,0,Soak,,,,,,20:0"))
     assert(not said:find("West", 1, true), said)
-    -- On a real map also to which side; without one only how far.
+    -- Also to which side: on a real map the compass, else where on the drawing.
     ns.PlanMaps = ns.PlanMaps or assert(loadfile(ADDON_DIR .. "PlanMaps.lua"))("WowCoach", {})
     local two = "1,R1,0,A,,,,,,-10:0;1,R2,0,B,,,,,,0:10"
     said = chat(open("Boss,0,0,E;All,0,8,THMR", two, nil, 3346))
     assert(said:find("10 yards west of Boss", 1, true) and said:find("10 yards south of Boss", 1, true), said)
-    assert(chat(open("Boss,0,0,E;All,0,8,THMR", two)):find("10 yards from Boss", 1, true))
+    said = chat(open("Boss,0,0,E;All,0,8,THMR", two))
+    assert(said:find("10 yards from Boss, left on the map", 1, true) and said:find("10 yards from Boss, bottom on the map", 1, true), said)
     -- Long times stay whole; if they can't, the lines have a number.
     local long = "After the second set of adds dies and both tanks have swapped back to their first targets at boss health "
     said = chat(open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,A,,;2,R1,0,A,,", "Wave," .. long .. "35%,,;Wave," .. long .. "30%,,"))
     assert(said:find("35%)", 1, true) and said:find("30%)", 1, true), said)
-    said = chat(open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,A,,;2,R1,0,A,,", "Wave," .. long .. long .. "35%,,;Wave," .. long .. long .. "30%,,"))
+    said = chat(open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,A,,;2,R1,0,A,,", ("Wave "):rep(8) .. "," .. long .. long .. "35%,,;" .. ("Wave "):rep(8) .. "," .. long .. long .. "30%,,"))
     assert(said:find("#1: ", 1, true) and said:find("#2: ", 1, true), said)
     for line in said:gmatch("[^\n]+") do assert(#line <= P.CHAT_SIZE) end
+    said = chat(open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,Kick,,", ("Title "):rep(15) .. "," .. ("when "):rep(16) .. "35%,,"))
+    assert(said:find("35%): Kick = Ari", 1, true), said)
     -- Of two equal jobs only the second has a person: the one that is left is theirs.
     local soak = "1,-,0,Soak,,"
     local from, to = open("Boss,0,0,E;All,0,8,THMR", soak .. ";" .. soak), open("Boss,0,0,E;All,0,8,THMR", soak)
     assert(UI.Carry(from, to, { J2 = "Rai Der" }).J1 == "Rai Der")
+    -- The same job for other classes is another job.
+    local kinds = "1,-,0,Dispel,,,,DRU;1,-,0,Dispel,,,,MAG"
+    from, to = open("Boss,0,0,E;All,0,8,THMR", kinds), open("Boss,0,0,E;All,0,8,THMR", kinds, "Wave,,Now,")
+    local got = UI.Carry(from, to, { J2 = "Rai Der" }); assert(got.J2 == "Rai Der" and not got.J1)
     -- A number never covers your own marker.
     local map = UI.main.map
     to = open("Boss,0,0,E;All,0,13,THMR", soak); UI:ShowCard(to, { J1 = "Test Player" }, "Test Player", nil); map = UI.card.map
@@ -2571,6 +2578,23 @@ test("roles, chat and names after the fifth review", function()
     UI:Send(); if not UI.sending then UI:Send() end
     assert(UI.sending); UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); assert(UI.names.J1 == "Lea Der" and UI.sending)
     advance(60); assert(not UI.sending); UI:Open(UI.plan.text); assert(UI.names.J1 == "Lea Der", tostring(UI.names.J1))
+    -- The same after an Undo before the first send.
+    local function many() return "Wave,," .. note .. ",;Two,," .. note .. ",;Three,," .. note .. ",;Four,," .. note .. ",;Five,," .. note .. ",;Six,," .. note .. "," end
+    local function send() UI:Send(); if not UI.sending then UI:Send() end end
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", many())
+    UI:Change(function(doc) P.Edit.Set(doc.jobs[1], 5, "Now") end); UI:Undo(); UI.names = { J1 = "Test Player", J2 = "Lea Der" }
+    send(); advance(2); assert(UI.sending); UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end)
+    advance(60); assert(not UI.sending); UI:Open(UI.plan.text); assert(UI.names.J1 == "Lea Der", tostring(UI.names.J1))
+    -- An Undo during the send: nothing is kept for rows that aren't there any more.
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", many()); UI.names = { J1 = "Test Player", J2 = "Lea Der" }
+    send(); UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); UI:Undo(); advance(60)
+    assert(not UI.sending and (WowCoachPlanDB.last["1"] or {}).J1 ~= "Lea Der")
+    -- Somebody picked during the send is the later choice, on any plan.
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,", many()); UI.names = { J1 = "Test Player" }
+    send(); UI:Pick("J1", "Rai Der"); advance(60); assert(WowCoachPlanDB.last["1"].J1 == "Rai Der")
+    -- A first send the game refuses keeps no names.
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,"); world.sendAnswer = 1; send(); advance(30); world.sendAnswer = 0
+    assert(not WowCoachPlanDB.last["1"])
     -- An old count that waited for the end of a fight isn't said any more.
     UI:Send(); if not UI.sending then UI:Send() end
     advance(60); world.inCombat = true; fire("PLAYER_REGEN_DISABLED"); UI:ShowHave(); assert(UI.later)

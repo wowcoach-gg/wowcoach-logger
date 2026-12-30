@@ -217,11 +217,17 @@ end
 -- its row, so its person goes to the same job, wherever that is now.
 function UI.Carry(from, to, names)
   local out, jobs = {}, {}
+  local function classes(job)
+    local list = {}
+    for class in pairs(job.classes or {}) do list[#list + 1] = class end
+    table.sort(list)
+    return table.concat(list, "+")
+  end
   local function what(plan, seat, rough)
     local all = {}
     for i, job in ipairs(Plan.JobsOf(plan, seat)) do
       all[i] = table.concat({ job.moment.title, job.moment.when, job.label, job.hint, job.roles or "",
-        job.spot and job.spot.label .. (rough and "" or ":" .. job.spot.x .. ":" .. job.spot.y) or "", job.at and job.at.x .. ":" .. job.at.y or "" }, "\n")
+        classes(job), job.spot and job.spot.label .. (rough and "" or ":" .. job.spot.x .. ":" .. job.spot.y) or "", job.at and job.at.x .. ":" .. job.at.y or "" }, "\n")
     end
     return table.concat(all, "\n\n")
   end
@@ -281,6 +287,7 @@ function UI:Open(text)
     local last = db().last[key]
     self.history[1] = { text = before, names = self.plan and self.plan.text == before and self.names or nil, last = last, base = type(saved.base) == "string" and saved.base or before, other = true }
     db().last[key] = UI.Carry(own, plan, last)
+    if self.out then self.out.keep = nil end
   end
   self.names = Plan.Fill(plan, self.raid, nil, db().last[tostring(plan.encounter)])
   self:Keep(plan, base)
@@ -300,6 +307,7 @@ function UI:Remember()
   local saved, names = db(), {}
   for seat, name in pairs(self.names) do names[seat] = name end
   saved.last[tostring(self.plan.encounter)] = names
+  if self.out then self.out.keep = nil end   -- a later choice
 end
 
 -- What everybody was sent, as one text: a later change shows as a difference.
@@ -501,12 +509,9 @@ function UI:Send()
   for seat, name in pairs(self.names) do names[seat] = name end
   local out = { plan = plan, names = names, stamp = now, from = { id = id, rank = self:RankOf(me()), by = me() }, have = { [me()] = true }, said = {}, back = {} }
   local key = tostring(plan.encounter)
-  -- Nothing kept yet: from now on, so that changes made meanwhile go along.
-  if not db().last[key] then
-    db().last[key] = {}
-    for seat, name in pairs(names) do db().last[key][seat] = name end
-  end
-  local before = db().last[key]
+  -- For next week, once it has arrived. The editor moves these with their jobs.
+  out.keep = {}
+  for seat, name in pairs(names) do out.keep[seat] = name end
   local parts = Plan.Pack(plan, names, id)
   if #parts > Plan.MAX_PARTS then return self:Status("This plan is too long to send. Shorten some notes or take some drawings away.") end
   self.out = out
@@ -517,10 +522,7 @@ function UI:Send()
     if how == "all" then
       out.parts = parts
       -- Next week the same people again: those who were sent, not a later choice.
-      if db().last[key] == before then
-        db().last[key] = {}
-        for seat, name in pairs(names) do db().last[key][seat] = name end
-      end
+      if out.keep then db().last[key] = out.keep end
     end
     local beaten = self.mine and not Plan.Replaces(out.from, self.mine.from)
     if how == "all" and not beaten then self.mine = out; self:KeepSent(out) end

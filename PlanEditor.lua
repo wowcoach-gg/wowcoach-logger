@@ -53,7 +53,10 @@ end
 
 local function last(plan, names)
   local all, key = WowCoachPlanDB.last, tostring(plan.encounter)
-  if names then all[key] = names end
+  if names then
+    all[key] = names
+    if UI.out then UI.out.keep = nil end   -- other names than those on their way
+  end
   return all[key]
 end
 
@@ -86,7 +89,14 @@ function UI:Change(fn)
   end
   if plan.text == self.plan.text then return end
   self:Before(doc.kept, nil, doc.given)
-  if (doc.kept or doc.given) and last(plan) then last(plan, moved(last(plan), doc.kept, doc.given)) end
+  if doc.kept or doc.given then
+    -- Those on their way are kept when they have arrived, for the same jobs.
+    local out = self.out
+    local keep = out and out.keep
+    if last(plan) then last(plan, moved(last(plan), doc.kept, doc.given)) end
+    if keep and out.plan.encounter == plan.encounter then keep = moved(keep, doc.kept, doc.given) end
+    if out then out.keep = keep end
+  end
   self:Use(plan, moved(self.names, doc.kept, doc.given))
   return true
 end

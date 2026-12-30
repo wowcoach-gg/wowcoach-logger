@@ -500,14 +500,17 @@ end
 local function yards(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
 
 -- How far from the boss, for everybody who reads it without the map.
--- side: also to which side of the boss, where the plan lies on the real map.
+-- side: also to which side of the boss. Without a real map: where on the drawing.
 local WINDS = { "east", "southeast", "south", "southwest", "west", "northwest", "north", "northeast" }
+local SIDES = { "right", "lower right", "bottom", "lower left", "left", "upper left", "top", "upper right" }
 function Plan.Away(plan, p, side)
   local enemy = plan.enemies[1]
   local boss, from = enemy and enemy.label or "", enemy or { x = 0, y = 0 }
   local far = math.floor(yards(p, from) + 0.5)
-  local wind = side and far > 0 and ns.PlanMaps and ns.PlanMaps.bosses[plan.encounter] and WINDS[math.floor(math.atan2(p.y - from.y, p.x - from.x) / (math.pi / 4) + 0.5) % 8 + 1]
-  return "about " .. far .. " yards " .. (wind and wind .. " of " or "from ") .. (boss ~= "" and boss or "the boss")
+  local real = ns.PlanMaps and ns.PlanMaps.bosses[plan.encounter]
+  local wind = side and far > 0 and (real and WINDS or SIDES)[math.floor(math.atan2(p.y - from.y, p.x - from.x) / (math.pi / 4) + 0.5) % 8 + 1]
+  return "about " .. far .. " yards " .. (wind and real and wind .. " of " or "from ") .. (boss ~= "" and boss or "the boss")
+    .. (wind and not real and ", " .. wind .. " on the map" or "")
 end
 
 -- The moments at which one person leaves their usual place. The same place has
@@ -553,23 +556,10 @@ function Plan.ChatLines(plan, names, show)
   show = show or function(name) return name end
   local out = { (cut("WowCoach plan: " .. plan.boss, Plan.CHAT_SIZE)) }
   for _, moment in ipairs(plan.moments) do
-    -- What doesn't fit whole gets its number, so two long ones stay two.
-    local head = moment.title .. (moment.when ~= "" and " (" .. moment.when .. ")" or "")
-    if #head > 160 then head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 80) .. "...)" or "") .. " #" .. moment.row end
-    head = head .. ": "
-    local line, empty = head, true
+    local parts, longest = {}, 0
     local function add(part)
-      while part ~= "" do
-        local room = Plan.CHAT_SIZE - #line - (empty and 0 or 2)
-        if #part > room and not empty then
-          out[#out + 1] = line
-          line, empty = head, true
-        else
-          local now
-          now, part = cut(part, room)
-          line, empty = line .. (empty and "" or ", ") .. now, false
-        end
-      end
+      parts[#parts + 1] = part
+      longest = math.max(longest, #part)
     end
     for _, spot in ipairs(plan.spots) do
       local to = moment.moves[spot]
@@ -590,6 +580,24 @@ function Plan.ChatLines(plan, names, show)
       end
     end
     if moment.note ~= "" then add(moment.note) end
+    -- What doesn't fit whole gets its number, so two long ones stay two.
+    local head = moment.title .. (moment.when ~= "" and " (" .. moment.when .. ")" or "")
+    if #head > 160 and #head + 2 + longest > Plan.CHAT_SIZE then head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 80) .. "...)" or "") .. " #" .. moment.row end
+    head = head .. ": "
+    local line, empty = head, true
+    for _, part in ipairs(parts) do
+      while part ~= "" do
+        local room = Plan.CHAT_SIZE - #line - (empty and 0 or 2)
+        if #part > room and not empty then
+          out[#out + 1] = line
+          line, empty = head, true
+        else
+          local now
+          now, part = cut(part, room)
+          line, empty = line .. (empty and "" or ", ") .. now, false
+        end
+      end
+    end
     if not empty then out[#out + 1] = line end
   end
   return out
