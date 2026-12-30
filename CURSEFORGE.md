@@ -6,7 +6,7 @@ WoW writes the files to your local `Logs` folder. This addon never reads or uplo
 
 ## Raid plans on WoW Forever
 
-Copy a plan from [forever.wowcoach.gg](https://forever.wowcoach.gg), type `/wowcoach plan` and paste it. You see the boss room with everybody's place, step by step through the fight, and a name for every job. One button shows each raider with the addon their own job and place. For everybody else, post the jobs in raid chat.
+Copy a plan from [forever.wowcoach.gg](https://forever.wowcoach.gg), type `/wowcoach plan` and paste it. You see the boss room with everybody's place, step by step through the fight, and a name for every job. Change anything in the game: drag groups, draw on the map, rewrite jobs and notes. One button shows each raider with the addon their own job and place. For everybody else, post the jobs in raid chat.
 
 ## See what’s recording
 
@@ -50,7 +50,7 @@ On both clients, visiting an instance adds it to the search list. Choose **Auto*
 
 ## Raid plans on WoW Forever
 
-Copy a plan from the website, click the minimap button or type `/wowcoach plan`, and paste it. The addon doesn't read your log or touch your other addons. It sends something in one case only: a raid leader or assistant opens a raid plan and presses the button that shows everyone their job. That goes to the people in the group, whose addon answers that it arrived. Never during a fight, and nowhere else.
+Copy a plan from the website, click the minimap button or type `/wowcoach plan`, and paste it. The addon doesn't read your log or touch your other addons. It only sends messages for raid plans, and only to the people in your group. A plan goes out when a raid leader or assistant presses the button that shows everyone their job. By itself, the addon answers that a plan arrived, asks for parts that got lost, and asks once or twice whether there is a plan after you join a group or log in. It sends nothing while you are in a fight, and nothing to anywhere else.
 
 ## Quick commands
 

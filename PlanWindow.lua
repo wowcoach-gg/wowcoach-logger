@@ -8,7 +8,7 @@ local _, ns = ...
 ns = ns or {}
 local Plan = ns.Plan
 
-local UI = { waiting = {}, names = {}, raid = {}, taken = {} }
+local UI = { wants = {}, waiting = {}, names = {}, raid = {}, taken = {} }
 ns.PlanUI = UI
 
 local PREFIX = "WOWCOACHPLAN"
@@ -18,6 +18,8 @@ local LINE = 0.3            -- seconds between two messages
 local BURST, SLOW = 8, 1.1  -- the game takes about ten at once, then one a second
 local QUIET = 6             -- seconds without a new piece before we ask for the missing ones
 local AGAIN = 20            -- seconds between two repeats of a whole plan
+local HOLD = 3              -- seconds between two looks whether a fight or a lock is over
+local LONGEST = 900         -- seconds a plan on its way waits for that
 local TRIES = 6             -- times one piece is sent again when the game says "too fast"
 local ROWS = 9              -- seats shown at once in the leader's window
 local CARD = 640            -- the tallest a card gets
@@ -274,6 +276,9 @@ local function cannotSend()
   if not (IsInGroup and IsInGroup()) then return "You're not in a group yet." end
   if not mayLead() then return "Only the raid leader or an assistant can send the plan." end
   if inFight() then return "Send it between pulls." end
+  if IsTrialAccount and IsTrialAccount() or IsVeteranTrialAccount and IsVeteranTrialAccount() then
+    return "The game doesn't let trial accounts send addon messages. Somebody with game time has to send the plan."
+  end
   if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then
     return "The game doesn't let addons send anything right now. Try again after the fight."
   end
@@ -282,18 +287,31 @@ end
 -- One at a time with a pause, and none once a fight starts. send returns
 -- "again" when the game said "too fast", and false when it refused.
 -- done is told "all", "fight", "refused", or "changed" once valid says no.
-function UI:Queue(lines, send, done, valid)
-  self.sending = true
-  local i, tries = 1, 0
+-- hold: told once when a fight, or the game's own lock ("wait"), stops the lines
+-- on their way. Then they go on after it. Without hold they end there.
+function UI:Queue(lines, send, done, valid, hold)
+  local job = {}
+  self.sending, self.held, self.job = true, false, job
+  local i, tries, waited = 1, 0, 0
   local function finish(how)
-    self.sending = false
+    self.sending, self.held = false, false
     done(how)
   end
-  local function step()
+  local step
+  local function pause()
+    if not hold or waited >= LONGEST then return finish("fight") end
+    if not self.held then hold() end
+    self.held, waited = true, waited + HOLD
+    after(HOLD, step)
+  end
+  function step()
+    if self.job ~= job then return end  -- a newer plan took its place
     if valid and not valid() then return finish("changed") end
     if i > #lines then return finish("all") end
-    if inFight() then return finish("fight") end
+    if inFight() then return pause() end
     local ok, answer = pcall(send, lines[i])
+    if ok and answer == "wait" then return pause() end
+    self.held = false
     if not ok or answer == false then return finish("refused") end
     if answer == "again" then
       tries = tries + 1
@@ -310,13 +328,15 @@ local function sendPart(part)
   local result = C_ChatInfo.SendAddonMessage(PREFIX, part, channel())
   if result == false then return false end
   if type(result) == "number" and result ~= 0 then
-    -- 3 and 8 are the game's two ways to say "too many messages".
-    return (result == 3 or result == 8) and "again" or false
+    UI.refusal = result
+    -- 3 and 8 are the game's two ways to say "too many messages", 9 is an error
+    -- that passes, 11 its lock on addon messages, as in a boss fight.
+    return (result == 3 or result == 8 or result == 9) and "again" or result == 11 and "wait" or false
   end
 end
 
 function UI:Send()
-  if self.sending then return end  -- a double click sends once
+  if self.sending and not self.held then return end  -- a double click sends once
   self:ReadRaid()
   local problem = not self.plan and "Open a plan first." or cannotSend()
     or self.deaf and "The game doesn't let WowCoach send messages here. Use “Post in raid chat”."
@@ -339,7 +359,7 @@ function UI:Send()
   local id = Plan.NewId(self.count, GetServerTime and GetServerTime() or time(), me(), self.mine and self.mine.from.id)
   local plan, names = self.plan, {}
   for seat, name in pairs(self.names) do names[seat] = name end
-  local out = { plan = plan, names = names, stamp = now, from = { id = id, rank = self:RankOf(me()) }, have = { [me()] = true }, said = {} }
+  local out = { plan = plan, names = names, stamp = now, from = { id = id, rank = self:RankOf(me()) }, have = { [me()] = true }, said = {}, back = {} }
   self.out = out
   self:Refresh()
   self:Status("Sending...")
@@ -357,9 +377,27 @@ function UI:Send()
       self:ShowOwn(self.mine.plan, self.mine.names, self.mine.id)
     end
     if beaten then return end  -- the window already says whose plan counts
-    if how == "all" then return self:ShowHave() end
-    self:Status(how == "fight" and "A fight started. Send the plan again after it." or "The game refused part of the plan. Send it again.")
-  end)
+    if how == "all" then
+      after(5, function() self:Arrived(out) end)
+      return self:ShowHave()
+    end
+    self:Status(how == "fight" and "The plan couldn't go out. Send it again." or "The game refused part of the plan (answer " .. tostring(self.refusal) .. "). Send it again.")
+  end, nil, function() self:Status(self:Held()) end)
+end
+
+-- "Sent" only means that the game took it. Our own pieces come back to us like
+-- to everybody else: what didn't come back is sent again.
+function UI:Arrived(out)
+  if self.mine ~= out or inFight() then return end
+  local lost, came, others = {}, 0, false
+  for i in ipairs(out.parts) do
+    if out.back[i] then came = came + 1 else lost[#lost + 1] = i end
+  end
+  for name in pairs(out.have) do others = others or name ~= me() end
+  if came > 0 and #lost > 0 then return self:Repeat(table.concat(lost, ".")) end
+  if came == 0 and not others then
+    self:Status("The game took the plan, but there is no sign that it arrived. If nobody sees it, use “Post in raid chat”.")
+  end
 end
 
 -- Somebody misses pieces of the plan we sent, or all of it. Requests that come
@@ -387,7 +425,7 @@ function UI:Repeat(which)
     end
     self.wanted = {}
     if #lines == 0 then return end
-    self:Queue(lines, sendPart, function() if not self:Behind() and self.main and self.main:IsShown() then self:ShowHave() end end)
+    self:Queue(lines, sendPart, function() if not self:Behind() and self.main and self.main:IsShown() then self:ShowHave() end end, nil, function() end)
   end
   after(2.5, go)
 end
@@ -398,8 +436,11 @@ function UI:Ask(again)
   self.asking = true
   after(4 + math.random() * 4, function()
     self.asking = false
-    if self.mine or inFight() or not IsInGroup() or next(self.waiting) then return end
-    pcall(sendPart, "Q")
+    if self.mine or not IsInGroup() then return end
+    if next(self.waiting) then return end
+    local ok, result
+    if not inFight() then ok, result = pcall(sendPart, "Q") end
+    if inFight() or ok and result == "wait" then return after(HOLD, function() self:Ask(again) end) end
     -- Once more, in case the question got lost.
     if not again then after(12, function() self:Ask(true) end) end
   end)
@@ -459,6 +500,9 @@ local function answer(kind, id, tries)
     return
   end
   local ok, result = pcall(sendPart, kind .. ":" .. id)
+  if ok and result == "wait" and (tries or 0) < LONGEST / HOLD then
+    return after(HOLD + math.random() * 2, function() answer(kind, id, (tries or 0) + 1) end)
+  end
   if ok and result == "again" and (tries or 0) < TRIES then
     after(SLOW, function() answer(kind, id, (tries or 0) + 1) end)
   end
@@ -466,12 +510,21 @@ end
 
 -- Part of a plan came. If the rest doesn't, ask for it, and ask again if the
 -- question got lost too. Not all at the same moment: many may miss one piece.
+-- One timer for each plan, and a fight only puts it off.
 function UI:Want(sender, id)
+  local key = sender .. id
+  if self.wants[key] then return end
+  self.wants[key] = true
   after(QUIET + math.random() * 2, function()
-    if inFight() or self.mine and self.mine.from.id == id then return end
-    local missing = Plan.Missing(self.waiting, sender, id, GetTime(), QUIET)
-    if not missing or missing == "" then return end
-    pcall(sendPart, "N:" .. id .. ":" .. missing)
+    self.wants[key] = nil
+    if self.mine and self.mine.from.id == id then return end
+    local w = self.waiting[sender] and self.waiting[sender][id]
+    if not w or (w.asked or 0) >= 3 then return end
+    local missing = not inFight() and Plan.Missing(self.waiting, sender, id, GetTime(), QUIET)
+    if missing and missing ~= "" then
+      local ok, result = pcall(sendPart, "N:" .. id .. ":" .. missing)
+      if ok and result == nil then Plan.Asked(self.waiting, sender, id, GetTime()) end
+    end
     self:Want(sender, id)
   end)
 end
@@ -498,7 +551,13 @@ function UI:OnMessage(prefix, message, where, sender)
     end
     return
   end
-  if sender == me() then return end
+  if sender == me() then
+    local own, piece = message:match("^P:(%w+):(%d+):")
+    for _, sent in ipairs({ self.out or self.mine, self.out and self.mine }) do
+      if own and sent.back and sent.from.id == own then sent.back[tonumber(piece)] = true end
+    end
+    return
+  end
   local lost, pieces = message:match("^N:(%w+):([%d%.]+)$")
   if lost or message == "Q" then
     if self:RankOf(sender) and (not lost or self.mine and self.mine.from.id == lost) then self:Repeat(pieces or "") end
@@ -1414,6 +1473,11 @@ function UI:ShowPlans(show)
 end
 
 -- Nothing is said during a fight: the last word comes after it.
+function UI:Held()
+  return inFight() and "The plan goes out as soon as the fight is over."
+    or "The plan is waiting: the game holds addon messages back right now. It goes out by itself."
+end
+
 function UI:Status(text)
   if inFight() then
     self.later = text
@@ -1672,7 +1736,7 @@ function UI:Show()
   self:RaidChanged()
   self:Refresh()
   self:ShowPlans(not self.plan)
-  self:Status("")
+  self:Status(self.held and self:Held() or self.sending and "Sending..." or "")
   if not self.sending and not self:Behind() then self:ShowHave() end
   if self.deaf then self:Status("The game didn't let WowCoach use its message channel, so sending won't work. Turn off an addon you don't need and reload.") end
 end
@@ -1852,7 +1916,8 @@ function UI:FightEnded()
   if self.owed then
     local kind, id = self.owed:match("^(%u):(.+)$")
     self.owed = nil
-    answer(kind, id)
+    -- Not forty answers in the moment a fight ends.
+    after(math.random() * 2, function() answer(kind, id) end)
   end
   self:ShowWaiting()
 end
@@ -1894,6 +1959,12 @@ function UI:SelfCheck()
   end
   try("seeing a boss fight", function() return (C_InstanceEncounter and C_InstanceEncounter.IsEncounterInProgress or IsEncounterInProgress) ~= nil end)
   if not (IsInGroup and IsInGroup()) then return sayLater("|cffffd100not checked|r  messages: join a group with somebody, then check again") end
+  try("names in the raid list", function() return tostring(GetRaidRosterInfo and GetRaidRosterInfo(1)) .. ", " .. tostring(UnitName("raid1")) end)
+  try("sending between fights", function()
+    if IsTrialAccount and IsTrialAccount() or IsVeteranTrialAccount and IsVeteranTrialAccount() then error("trial accounts can't send", 0) end
+    if C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then error("the game holds addon messages back here", 0) end
+    return true
+  end)
   self.probe = { text = "C:" .. math.random(1, 999999) }
   self.probe.back = function(sender)
     self.probe = nil

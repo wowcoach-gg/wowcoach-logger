@@ -1498,6 +1498,30 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   UI:ShowPull(3); assert(not UI.pull)
   UI:ShowPull(2); assert(UI.pull.shown)
   UI:FightEnded(); assert(not UI.pull.shown)
+  -- Lines on their way wait for the end of a fight or of the game's lock, and a
+  -- newer plan takes their place.
+  local waits, sent, how, locked = {}, {}, nil, true
+  local timer = _G.C_Timer
+  _G.C_Timer = { After = function(_, fn) waits[#waits + 1] = fn end }
+  local function tick() local fn = table.remove(waits, 1); if fn then fn() end end
+  local function send(line) if locked then return "wait" end; sent[#sent + 1] = line end
+  local held = 0
+  UI:Queue({ "a", "b" }, send, function(x) how = x end, nil, function() held = held + 1 end)
+  tick(); tick()
+  assert(held == 1 and #sent == 0 and not how and UI.held, "it waits")
+  locked = false; tick()
+  UI.encounter = true; tick(); assert(#sent == 1 and UI.held, "and in a fight")
+  UI.encounter = false; tick(); tick()
+  assert(table.concat(sent) == "ab" and how == "all" and not UI.sending)
+  locked, how = true, nil
+  UI:Queue({ "old" }, send, function() how = "old" end, nil, function() end)
+  UI:Queue({ "new" }, send, function() how = "new" end, nil, function() end)
+  locked = false; for _ = 1, 6 do tick() end
+  assert(sent[3] == "new" and #sent == 3 and how == "new", "only the newer one")
+  locked = true
+  UI:Queue({ "chat" }, send, function(x) how = x end)
+  assert(how == "fight" and not UI.sending, "chat lines never come later by themselves")
+  _G.C_Timer = timer
   dot.scripts.OnClick(dot, "LeftButton")
   assert(not main.shown, "a second click closes it")
   assert(not world.logging)

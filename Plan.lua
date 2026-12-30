@@ -799,14 +799,19 @@ function Plan.Replaces(new, old)
 end
 
 -- The pieces of a sender's plan that didn't come, once nothing has for a while.
--- Asked at most three times for one plan.
+-- Asked at most three times for one plan; Plan.Asked counts what really went out.
 function Plan.Missing(waiting, sender, id, now, quiet)
   local w = waiting[sender] and waiting[sender][id]
   if not w or now - w.at < quiet or (w.asked or 0) >= 3 then return end
   local out = {}
   for i = 1, w.n do if not w.parts[i] then out[#out + 1] = i end end
-  w.asked = (w.asked or 0) + 1
   return table.concat(out, ".")
+end
+
+-- The pieces we have wait for the answer, however long the fight before it was.
+function Plan.Asked(waiting, sender, id, now)
+  local w = waiting[sender] and waiting[sender][id]
+  if w then w.asked, w.at = (w.asked or 0) + 1, now end
 end
 
 -- Collects the pieces. Returns the plan and the names once all are here.
