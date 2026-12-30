@@ -557,7 +557,7 @@ end
 function Plan.ChatLines(plan, names, show, short)
   show = show or function(name) return name end
   local out = { (cut("WowCoach plan: " .. plan.boss, Plan.CHAT_SIZE)) }
-  local before   -- where the groups went at the moment above
+  local before   -- where the groups stood at the moment above
   for _, moment in ipairs(plan.moments) do
     local parts, longest = {}, 0
     local function add(part)
@@ -569,8 +569,10 @@ function Plan.ChatLines(plan, names, show, short)
       local to = moment.moves[spot]
       if to and yards(to, spot) >= 1 then
         moves[#moves + 1] = spot.label .. " moves: " .. Plan.Away(plan, to, true)
-        places[#places + 1] = spot.row .. ":" .. to.x .. ":" .. to.y
       end
+      -- Every group, also one whose step is too small to tell.
+      to = to or spot
+      places[#places + 1] = to.x .. ":" .. to.y
     end
     places = table.concat(places, " ")
     if short and #moves > 1 and places == before then moves = { "Groups stay where the last moment sent them" } end

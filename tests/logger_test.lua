@@ -2558,20 +2558,25 @@ test("roles, chat and names after the fifth review", function()
     end
     assert(#P.ChatLines(open("Boss,0,0,E;All,0,8,THMR", table.concat(jobs, ";"), table.concat(rows, ";")), {}) <= 25)
     -- Very many moves: groups that stay where the moment above sent them are not told one by one, but only if all of it is too long.
-    local function moving(label)
+    local function moving(label, small)
       local spots, rows = { "Boss,0,0,E" }, {}
       for i = 1, 11 do spots[i + 1] = label .. " " .. i .. "," .. i .. ",20," .. (i == 1 and "THMR" or "") end
       for m = 1, 8 do
         local moves = {}
         for i = 1, 11 do moves[i] = (i + 1) .. ":" .. i .. ":-" .. (m > 1 and m < 5 and 40 or 20 + m) end
+        -- Less than a yard from its own place, to one side and to the other.
+        if small then moves[11] = "12:" .. (m % 2 == 0 and "10:20" or "11:21"); spots[12] = "Few,10.5,20.5," end
         rows[m] = "Wave " .. m .. ",,,," .. table.concat(moves, "+")
       end
       return P.ChatLines(open(table.concat(spots, ";"), "1,R1,0,Kick,,", table.concat(rows, ";")), {})
     end
     said = moving("Group"); assert(#said <= P.MAX_LINES and not table.concat(said, "\n"):find("Groups stay", 1, true))
-    said = table.concat(moving("The people of the seventh and eighth group"), "\n")
+    said = moving("The people of the seventh and eighth group"); assert(#said <= P.MAX_LINES, #said)
+    said = table.concat(said, "\n")
     local _, stay = said:gsub("Groups stay where the last moment sent them", ""); assert(stay == 2, stay)
     assert(said:find("Wave 3: Groups stay", 1, true) and said:find("Wave 4: Groups stay", 1, true) and said:find("Wave 5: The people", 1, true), said)
+    said = table.concat(moving("The people of the seventh and eighth group", true), "\n")
+    assert(not said:find("Groups stay", 1, true), "a small step is a step")
     -- Of two equal jobs only the second has a person: the one that is left is theirs.
     local soak = "1,-,0,Soak,,"
     local from, to = open("Boss,0,0,E;All,0,8,THMR", soak .. ";" .. soak), open("Boss,0,0,E;All,0,8,THMR", soak)
