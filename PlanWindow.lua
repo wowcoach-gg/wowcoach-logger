@@ -1,6 +1,8 @@
 -- Raid plans in the game: the leader's window, sending, and each raider's card.
--- Nothing here shows during a fight, and nothing is sent unless the leader
--- presses a button.
+-- No plan is sent unless the leader presses a button. After that their addon
+-- repeats it by itself for whoever missed a piece or came later. During a fight only the
+-- small map shows, for a raider who switched it on. PlanEditor.lua is how the
+-- leader changes a plan.
 
 local _, ns = ...
 ns = ns or {}
@@ -14,9 +16,13 @@ local ORANGE, WHITE, GREY = { 1, 0.5, 0 }, { 0.93, 0.94, 0.96 }, { 0.6, 0.63, 0.
 local ROLE_COLOR = { T = { 0.38, 0.65, 1 }, H = { 0.36, 0.85, 0.6 }, M = { 1, 0.45, 0.4 }, R = { 0.78, 0.6, 1 }, J = GREY }
 local LINE = 0.3            -- seconds between two messages
 local BURST, SLOW = 8, 1.1  -- the game takes about ten at once, then one a second
+local QUIET = 6             -- seconds without a new piece before we ask for the missing ones
+local AGAIN = 20            -- seconds between two repeats of a whole plan
 local TRIES = 6             -- times one piece is sent again when the game says "too fast"
 local ROWS = 9              -- seats shown at once in the leader's window
 local CARD = 640            -- the tallest a card gets
+local PEN = { ORANGE, { 0.95, 0.27, 0.22 }, { 0.36, 0.85, 0.4 }, { 0.35, 0.65, 1 }, WHITE }  -- colours of drawings
+local SIGN = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_"
 
 local function say(text)
   if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage("|cffff8000WowCoach:|r " .. text) end
@@ -186,12 +192,28 @@ end
 function UI:Open(text)
   local plan, problem = Plan.Read(text)
   if not plan then return nil, problem end
-  self.plan = plan
-  db().text = plan.text
-  db().plans[tostring(plan.encounter)] = { text = plan.text, boss = plan.boss, at = GetServerTime and GetServerTime() or time and time() or 0 }
+  -- base: the text as it was pasted. The same text again opens the leader's own
+  -- version of it; a new one replaces it, and Undo brings the old one back.
+  local saved, base, before = db().plans[tostring(plan.encounter)], plan.text, nil
+  if type(saved) == "table" and type(saved.text) == "string" then
+    if saved.text == plan.text then base = type(saved.base) == "string" and saved.base or base
+    elseif saved.base == plan.text then
+      local own = Plan.Read(saved.text)
+      if own then plan = own end
+    elseif type(saved.base) == "string" and saved.base ~= saved.text then before = saved.text end
+  end
+  self.history = { before }
   self:ReadRaid()
   self.names = Plan.Fill(plan, self.raid, nil, db().last[tostring(plan.encounter)])
+  self:Keep(plan, base)
   return plan
+end
+
+-- The plan on the leader's screen, saved for next week.
+function UI:Keep(plan, base)
+  self.plan = plan
+  db().text = plan.text
+  db().plans[tostring(plan.encounter)] = { text = plan.text, base = base, boss = plan.boss, at = GetServerTime and GetServerTime() or time and time() or 0 }
 end
 
 function UI:Remember()
@@ -321,8 +343,10 @@ function UI:Send()
   self.out = out
   self:Refresh()
   self:Status("Sending...")
-  return self:Queue(Plan.Pack(plan, names, id), sendPart, function(how)
+  local parts = Plan.Pack(plan, names, id)
+  return self:Queue(parts, sendPart, function(how)
     self.out = nil
+    if how == "all" then out.parts = parts end
     local beaten = self.mine and not Plan.Replaces(out.from, self.mine.from)
     if how == "all" and not beaten then self.mine = out end
     self:Refresh()
@@ -335,6 +359,49 @@ function UI:Send()
     if beaten then return end  -- the window already says whose plan counts
     if how == "all" then return self:ShowHave() end
     self:Status(how == "fight" and "A fight started. Send the plan again after it." or "The game refused part of the plan. Send it again.")
+  end)
+end
+
+-- Somebody misses pieces of the plan we sent, or all of it. Requests that come
+-- together get one repeat, for everybody: who has the plan already ignores it.
+function UI:Repeat(which)
+  local mine = self.mine
+  if not mine or not mine.parts or mine.over then return end
+  self.wanted = self.wanted or {}
+  for i in which:gmatch("%d+") do
+    if mine.parts[tonumber(i)] then self.wanted[tonumber(i)] = true end
+  end
+  if which == "" and GetTime() - (self.repeated or -AGAIN) >= AGAIN then
+    self.repeated = GetTime()
+    for i in ipairs(mine.parts) do self.wanted[i] = true end
+  end
+  if self.repeating then return end
+  self.repeating = true
+  local function go()
+    -- A plan on its way goes first, and nothing is sent in a fight.
+    if self.sending or inFight() then return after(3, go) end
+    self.repeating = false
+    local lines = {}
+    if self.mine == mine and mayLead() then
+      for i, part in ipairs(mine.parts) do if self.wanted[i] then lines[#lines + 1] = part end end
+    end
+    self.wanted = {}
+    if #lines == 0 then return end
+    self:Queue(lines, sendPart, function() if not self:Behind() and self.main and self.main:IsShown() then self:ShowHave() end end)
+  end
+  after(2.5, go)
+end
+
+-- In a group without a plan, after joining it or a reload: is there one?
+function UI:Ask(again)
+  if self.asking or self.mine or self.deaf or not (IsInGroup and IsInGroup()) then return end
+  self.asking = true
+  after(4 + math.random() * 4, function()
+    self.asking = false
+    if self.mine or inFight() or not IsInGroup() or next(self.waiting) then return end
+    pcall(sendPart, "Q")
+    -- Once more, in case the question got lost.
+    if not again then after(12, function() self:Ask(true) end) end
   end)
 end
 
@@ -397,6 +464,18 @@ local function answer(kind, id, tries)
   end
 end
 
+-- Part of a plan came. If the rest doesn't, ask for it, and ask again if the
+-- question got lost too. Not all at the same moment: many may miss one piece.
+function UI:Want(sender, id)
+  after(QUIET + math.random() * 2, function()
+    if inFight() or self.mine and self.mine.from.id == id then return end
+    local missing = Plan.Missing(self.waiting, sender, id, GetTime(), QUIET)
+    if not missing or missing == "" then return end
+    pcall(sendPart, "N:" .. id .. ":" .. missing)
+    self:Want(sender, id)
+  end)
+end
+
 function UI:OnMessage(prefix, message, where, sender)
   -- Only the group's own channel: no whispers, no guild, no public channel.
   if prefix == PREFIX and self.probe and message == self.probe.text then return self.probe.back(sender) end
@@ -420,13 +499,23 @@ function UI:OnMessage(prefix, message, where, sender)
     return
   end
   if sender == me() then return end
+  local lost, pieces = message:match("^N:(%w+):([%d%.]+)$")
+  if lost or message == "Q" then
+    if self:RankOf(sender) and (not lost or self.mine and self.mine.from.id == lost) then self:Repeat(pieces or "") end
+    return
+  end
   -- Only the leader or an assistant can put a plan on somebody's screen.
   -- Read the raid again before saying no: they may have been promoted just now.
   if (self:RankOf(sender) or 0) < 1 then self:ReadRaid() end
   if (self:RankOf(sender) or 0) < 1 then return end
   local now = GetTime()
+  local part = message:match("^P:(%w+):")
+  -- A repeat of the plan we have is for somebody else.
+  if part and self.mine and self.mine.from.id == part then return end
   local plan, names, id = Plan.Take(self.waiting, sender, message, now)
-  if not plan then return end
+  if not plan then
+    return part and self:Want(sender, part)
+  end
   -- The leader's game may write a name differently from ours.
   for seat, name in pairs(names) do names[seat] = (self:Person(name) or { name = name }).name end
   local from = { id = id, rank = self:RankOf(sender) }
@@ -652,6 +741,8 @@ local function map(parent, width, height, top, bottom, near)
   m:SetSize(width, height)
   box(m, PANEL[1], PANEL[2], PANEL[3])
   m.dots, m.lines, m.paths, m.tiles = {}, {}, {}, {}
+  m.strokes, m.discs, m.signs, m.notes = {}, {}, {}, {}
+  m.hold, m.draft, m.x1, m.y1, m.scale, m.pins = false, false, false, false, false, false
   -- Lines and markers have a frame of their own: always over the picture.
   local over = CreateFrame("Frame", nil, m)
   over:SetAllPoints(m)
@@ -672,6 +763,122 @@ local function map(parent, width, height, top, bottom, near)
     return d
   end
 
+  -- What the leader drew, at places on the frame. Lines have a dark one below,
+  -- so they stay visible on snow.
+  local used
+  local function stroke(ax, ay, bx, by, color, thick)
+    for dark = 1, 2 do
+      used.strokes = used.strokes + 1
+      local line = m.strokes[used.strokes]
+      if not line then
+        line = over:CreateLine(nil, "BORDER", nil, 2 + dark)
+        m.strokes[used.strokes] = line
+      end
+      line:SetThickness(dark == 1 and thick + 3 or thick)
+      if dark == 1 then line:SetColorTexture(0, 0, 0, 0.5) else line:SetColorTexture(color[1], color[2], color[3]) end
+      line:SetStartPoint("TOPLEFT", over, ax, ay)
+      line:SetEndPoint("TOPLEFT", over, bx, by)
+      line:Show()
+    end
+  end
+
+  local function take(list, make)
+    used[list] = used[list] + 1
+    local t = m[list][used[list]]
+    if not t then
+      t = make()
+      m[list][used[list]] = t
+    end
+    t:ClearAllPoints()
+    t:Show()
+    return t
+  end
+
+  local function draw(mark, at, scale)
+    local color, p = PEN[mark.color] or WHITE, {}
+    if mark.kind == "C" then
+      local x, y = at({ x = mark.at[1], y = mark.at[2] })
+      local r = mark.at[3] * scale
+      local disc = take("discs", function() return over:CreateTexture(nil, "BORDER", nil, 0) end)
+      disc:SetTexture(DISC)
+      disc:SetVertexColor(color[1], color[2], color[3])
+      disc:SetAlpha(0.26)
+      disc:SetSize(r * 2, r * 2)
+      disc:SetPoint("CENTER", over, "TOPLEFT", x, y)
+      local px, py = x + r, y
+      for i = 1, 28 do
+        local a = i / 28 * 2 * math.pi
+        local nx, ny = x + math.cos(a) * r, y + math.sin(a) * r
+        stroke(px, py, nx, ny, color, 2)
+        px, py = nx, ny
+      end
+    elseif mark.kind == "M" then
+      local sign = take("signs", function() return over:CreateTexture(nil, "ARTWORK", nil, 0) end)
+      sign:SetTexture(SIGN .. mark.color)
+      sign:SetSize(near and 20 or 26, near and 20 or 26)
+      sign:SetPoint("CENTER", over, "TOPLEFT", at({ x = mark.at[1], y = mark.at[2] }))
+    elseif mark.kind == "T" then
+      local note = take("notes", function() return words(over, "GameFontHighlight", WHITE, near and 13 or 15, true) end)
+      note:SetText(mark.text)
+      note:SetTextColor(color[1], color[2], color[3])
+      note:SetPoint("CENTER", over, "TOPLEFT", at({ x = mark.at[1], y = mark.at[2] }))
+    else
+      for i = 1, #mark.at, 2 do p[#p + 1] = { at({ x = mark.at[i], y = mark.at[i + 1] }) } end
+      for i = 2, #p do stroke(p[i - 1][1], p[i - 1][2], p[i][1], p[i][2], color, 3) end
+      local a, b = p[#p - 1], p[#p]
+      local long = mark.kind == "A" and math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2) or 0
+      if long > 0 then
+        local ux, uy = (b[1] - a[1]) / long, (b[2] - a[2]) / long
+        for side = -1, 1, 2 do stroke(b[1], b[2], b[1] - ux * 13 - uy * 8 * side, b[2] - uy * 13 + ux * 8 * side, color, 3) end
+      end
+    end
+  end
+
+  -- Where the mouse is: in yards on the map, then in pixels from its corner.
+  function m:Cursor()
+    local size, cx, cy = self:GetEffectiveScale(), GetCursorPosition()
+    local px, py = cx / size - self:GetLeft(), self:GetTop() - cy / size
+    px, py = math.max(4, math.min(width - 4, px)), math.max(4, math.min(height - 4, py))
+    return self.x1 + px / self.scale, self.y1 + py / self.scale, px, py
+  end
+
+  -- The group, or the person with a place of their own, under the mouse. In a
+  -- marker for several groups it is the last one, so a stack comes apart again.
+  function m:Under(px, py)
+    local best, least
+    for _, p in ipairs(self.pins or {}) do
+      local x, y = self.at(p)
+      local far = math.sqrt((x - px) ^ 2 + (-y - py) ^ 2)
+      if (p.rows or p.job) and far < 20 and (not least or far < least) then best, least = p, far end
+    end
+    return best and (best.rows and best.rows[#best.rows]), best and best.job
+  end
+
+  -- The drawing under the mouse: its place in plan.marks.
+  function m:Mark(plan, row, px, py)
+    local best, least = nil, 14
+    for i, mark in ipairs(plan.marks) do
+      if mark.moment == row then
+        local p = {}
+        for k = 1, #mark.at - 1, 2 do
+          local x, y = self.at({ x = mark.at[k], y = mark.at[k + 1] })
+          p[#p + 1] = { x, -y }
+        end
+        for k, b in ipairs(p) do
+          local a = p[k - 1] or b
+          local dx, dy = b[1] - a[1], b[2] - a[2]
+          local t = dx * dx + dy * dy
+          t = t > 0 and math.max(0, math.min(1, ((px - a[1]) * dx + (py - a[2]) * dy) / t)) or 0
+          local far = math.sqrt((a[1] + t * dx - px) ^ 2 + (a[2] + t * dy - py) ^ 2)
+          -- Anywhere on the edge of a circle counts too.
+          if mark.kind == "C" then far = math.min(far, math.abs(far - mark.at[3] * self.scale)) end
+          if far <= least then best, least = i, far end
+        end
+      end
+    end
+    return best
+  end
+
   function m:Draw(plan, mine, moment, moves)
     local all, paths, groups = {}, {}, {}
     for _, s in ipairs(plan.spots) do
@@ -688,7 +895,7 @@ local function map(parent, width, height, top, bottom, near)
         all[#all + 1] = { x = s.x, y = s.y, ghost = true, label = "" }
       end
       local here = s == mine
-      local group = { label = here and "You" or s.label, x = p.x, y = p.y, here = here, moved = moved, color = ROLE_COLOR[first or ""], count = people > 0 and people or nil }
+      local group = { rows = { s.row }, label = here and "You" or s.label, x = p.x, y = p.y, here = here, moved = moved, color = ROLE_COLOR[first or ""], count = people > 0 and people or nil }
       groups[#groups + 1], all[#all + 1] = group, group
     end
     table.sort(all, function(a, b) return (a.here and 2 or a.ghost and 0 or 1) < (b.here and 2 or b.ghost and 0 or 1) end)
@@ -696,7 +903,7 @@ local function map(parent, width, height, top, bottom, near)
       all[#all + 1] = { label = e.label, x = e.x, y = e.y, boss = true, friend = e.friend }
     end
     for _, job in ipairs(plan.jobs) do
-      if moment and job.at and job.moment == moment then all[#all + 1] = { label = job.label, x = job.at.x, y = job.at.y, own = true } end
+      if moment and job.at and job.moment == moment then all[#all + 1] = { label = job.label, x = job.at.x, y = job.at.y, own = true, job = job.row } end
     end
     local seen = {}
     for _, to in ipairs(moves or {}) do
@@ -706,7 +913,9 @@ local function map(parent, width, height, top, bottom, near)
       end
       if to.from then paths[#paths + 1] = { to.from, to } end
     end
-    -- The same part of the room at every moment: the map never jumps.
+    -- The leader's map shows the same part of the room at every moment and never
+    -- jumps. A raider's small one shows only what this moment needs.
+    local row = moment and moment.row or 0
     local least = near and 14 or 12
     local minX, maxX, minY, maxY = -least, least, -least, least
     local function fit(p)
@@ -716,19 +925,36 @@ local function map(parent, width, height, top, bottom, near)
     for _, list in ipairs({ plan.spots, plan.enemies, all, not near and plan.floor or nil }) do
       for _, p in ipairs(list) do fit(p) end
     end
-    for _, step in ipairs(plan.moments) do
+    for _, step in ipairs(near and {} or plan.moments) do
       for _, p in pairs(step.moves) do fit(p) end
     end
-    for _, job in ipairs(plan.jobs) do if job.at then fit(job.at) end end
+    for _, job in ipairs(near and {} or plan.jobs) do if job.at then fit(job.at) end end
+    for _, mark in ipairs(plan.marks) do
+      if not near or mark.moment == row then
+        local r = mark.kind == "C" and mark.at[3] or 0
+        for i = 1, #mark.at - 1, 2 do
+          fit({ x = mark.at[i] - r, y = mark.at[i + 1] - r })
+          fit({ x = mark.at[i] + r, y = mark.at[i + 1] + r })
+        end
+      end
+    end
     local scale = math.min((width - 40) / (maxX - minX), (height - top - bottom) / (maxY - minY))
     local x1 = (minX + maxX) / 2 - width / scale / 2
     local y1 = (minY + maxY) / 2 - (top + (height - top - bottom) / 2) / scale
+    -- While the leader changes the plan the map stays exactly where it is.
+    if self.hold then
+      if self.hold == true then self.hold = { self.x1 or x1, self.y1 or y1, self.scale or scale } end
+      x1, y1, scale = self.hold[1], self.hold[2], self.hold[3]
+    end
+    self.x1, self.y1, self.scale = x1, y1, scale
     local function at(p) return (p.x - x1) * scale + (p.aside or 0), -(p.y - y1) * scale end
     local function apart(a, b)
       local ax, ay = at(a)
       local bx, by = at(b)
       return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
     end
+
+    self.at, self.pins = at, all
 
     -- Groups so close that their numbers would cover each other are one marker
     -- in the middle of them, with everybody in it.
@@ -745,6 +971,7 @@ local function map(parent, width, height, top, bottom, near)
           local people = (a.count or 0) + (b.count or 0)
           a.count = people > 0 and people or nil
           if a.color ~= b.color then a.color = nil end
+          for _, row in ipairs(b.rows) do a.rows[#a.rows + 1] = row end
           table.remove(groups, k)
           for at, other in ipairs(all) do if other == b then table.remove(all, at) break end end
           joined = true
@@ -803,6 +1030,15 @@ local function map(parent, width, height, top, bottom, near)
     end
     for i = #floor + 1, #self.lines do self.lines[i]:Hide() end
     for i = #paths * 2 + 1, #self.paths do self.paths[i]:Hide() end
+
+    used = { strokes = 0, discs = 0, signs = 0, notes = 0 }
+    if over.CreateLine then
+      for _, mark in ipairs(plan.marks) do if mark.moment == row then draw(mark, at, scale) end end
+      if self.draft then draw(self.draft, at, scale) end
+    end
+    for list, count in pairs(used) do
+      for i = count + 1, #self[list] do self[list][i]:Hide() end
+    end
 
     local names = {}
     for i, s in ipairs(all) do
@@ -877,6 +1113,53 @@ local function map(parent, width, height, top, bottom, near)
   return m
 end
 
+-- Under a raider's map: one step for each moment of the fight.
+-- c: what holds the map; c.plan, c.spot and c.moves say what to draw.
+local function pager(c, width)
+  local bar = CreateFrame("Frame", nil, c.map)
+  bar:SetPoint("BOTTOMLEFT")
+  bar:SetSize(width, 24)
+  bar:SetFrameLevel((c.map:GetFrameLevel() or 1) + 5)
+  box(bar, INK[1], INK[2], INK[3], 0.82)
+  bar.text = words(bar, "GameFontHighlight", WHITE, 12)
+  bar.text:SetPoint("CENTER")
+  bar.text:SetWidth(width - 76)
+  bar.text:SetWordWrap(false)
+  bar.text:SetJustifyH("CENTER")
+  bar.arrows = {}
+  for i, by in ipairs({ -1, 1 }) do
+    local b = CreateFrame("Button", nil, bar)
+    b:SetSize(36, 24)
+    b:SetPoint(by < 0 and "LEFT" or "RIGHT")
+    b.sign = words(b, "GameFontHighlight", GREY, 18)
+    b.sign:SetPoint("CENTER", 0, 1)
+    b.sign:SetText(by < 0 and "‹" or "›")
+    b:SetScript("OnEnter", function() b.sign:SetTextColor(WHITE[1], WHITE[2], WHITE[3]) end)
+    b:SetScript("OnLeave", function() c:Step(0) end)
+    b:SetScript("OnClick", safe(function() c:Step(by) end))
+    bar.arrows[i] = b
+  end
+  c.bar, c.plan, c.step = bar, false, 0
+  function c:Step(by)
+    local plan = self.plan
+    self.step = ((self.step or 0) + by) % (#plan.moments + 1)
+    local moment = plan.moments[self.step]
+    self.map:Draw(plan, self.spot, moment, not moment and self.moves or nil)
+    -- An orange arrow: there is a drawing further on.
+    local drawn, ahead = false, false
+    for _, mark in ipairs(plan.marks) do
+      drawn = drawn or mark.moment == self.step
+      ahead = ahead or mark.moment > self.step
+    end
+    bar.text:SetText((moment and moment.title or "Setup") .. "  |cff9a9ca6" .. self.step + 1 .. " of " .. #plan.moments + 1 .. "|r")
+    for i, b in ipairs(bar.arrows) do
+      local color = i == 2 and ahead and ORANGE or GREY
+      b.sign:SetTextColor(color[1], color[2], color[3])
+    end
+    return drawn
+  end
+end
+
 local function classColor(class)
   local c = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class or ""]
   if c then return c.r, c.g, c.b end
@@ -896,6 +1179,7 @@ function UI:Build()
   if self.main then return self.main end
   local f = window("WowCoachPlanWindow", WIDTH, HEIGHT)
   self.main = f
+  f.editor = false
 
   f.map = map(f, LEFT, MAP, 78, 26)
   f.map:SetPoint("TOPLEFT")
@@ -906,7 +1190,7 @@ function UI:Build()
   dark:SetAllPoints(head)
   f.title = words(head, "GameFontHighlight", WHITE, 26)
   f.title:SetPoint("TOPLEFT", 22, -18)
-  f.title:SetWidth(LEFT - 160)
+  f.title:SetWidth(LEFT - 250)
   f.title:SetWordWrap(false)
   f.place = words(head, "GameFontHighlight", { 0.74, 0.72, 0.68 }, 13)
   f.place:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 1, -4)
@@ -976,11 +1260,17 @@ function UI:Build()
     if self.checkCard then self.checkCard:Hide() end
   end))
   f.veil:Hide()
-  f:SetScript("OnHide", safe(function() self:Layer() end))
+  f:SetScript("OnHide", safe(function()
+    self:Edit(false)
+    self:Layer()
+  end))
 
   self:BuildPlans(f)
   f.change = button(head, "Plans", 84, false, function() self:ShowPlans(not f.plans:IsShown()) end)
   f.change:SetPoint("TOPRIGHT", -18, -20)
+  f.edit = button(head, "Edit", 84, false, function() self:Edit(not self.editing) end)
+  f.edit:SetPoint("TOPRIGHT", -110, -20)
+  for _, b in ipairs({ f.change, f.edit }) do b:SetFrameLevel((f:GetFrameLevel() or 1) + 12) end
 
   -- The list of people that opens beside a seat.
   f.people = CreateFrame("Frame", nil, f)
@@ -1055,6 +1345,7 @@ function UI:ShowPlans(show)
   local f = self:Build()
   local p = f.plans
   f.people:Hide()
+  if show then self:Edit(false) end
   if not show then
     f.paste:ClearFocus()
     return p:Hide()
@@ -1211,7 +1502,8 @@ local function fitting(probe, title, room)
   return size
 end
 
--- One cell for each moment. An orange dot marks a moment at which somebody moves.
+-- One cell for each moment. An orange dot marks a moment at which somebody moves
+-- or the leader drew something.
 function UI:DrawSteps(views)
   local steps = self.main.steps
   local width = LEFT / #views
@@ -1238,6 +1530,7 @@ function UI:DrawSteps(views)
       cell.move:SetSize(6, 6)
       cell.move:SetPoint("TOPRIGHT", -4, -5)
       cell:SetScript("OnClick", safe(function()
+        self:Commit()
         self.view = i
         self:Refresh()
       end))
@@ -1262,6 +1555,7 @@ function UI:DrawSteps(views)
     cell.line:SetShown(on)
     local moved = moment and next(moment.moves) ~= nil or false
     for _, job in ipairs(self.plan.jobs) do moved = moved or moment and job.at ~= nil and job.moment == moment end
+    for _, mark in ipairs(self.plan.marks) do moved = moved or mark.moment == (moment and moment.row or 0) end
     cell.move:SetShown(moved)
     cell:Show()
   end
@@ -1360,6 +1654,7 @@ function UI:Refresh()
     row:Show()
   end
   for i = shown + 1, #f.rows do f.rows[i]:Hide() end
+  if self.editing then self:DrawEditor() end
   -- A card opened from this window follows every change until the plan is sent.
   if self.card and self.card:IsShown() and self.card.draft and not inFight() then self:ShowDraft() end
 end
@@ -1435,7 +1730,7 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   local c = self[key]
   if not c then
     c = window(check and "WowCoachPlanCheck" or "WowCoachPlanCard", 420, 420)
-    c.map = map(c, 420, 230, 72, 26, true)
+    c.map = map(c, 420, 250, 72, 46, true)
     c.map:SetPoint("TOPLEFT")
     local head = CreateFrame("Frame", nil, c)
     head:SetPoint("TOPLEFT")
@@ -1455,6 +1750,14 @@ function UI:ShowCard(plan, names, name, id, check, draft)
       if c.planId then answer("R", c.planId) end
     end)
     c.ok:SetPoint("BOTTOMRIGHT", -18, 16)
+    if not check then
+      c.keep = button(c, "", 190, false, function()
+        db().pull = not db().pull or nil
+        c.keep.label:SetText(db().pull and "Small map in fights: on" or "Small map in fights: off")
+      end)
+      c.keep:SetPoint("BOTTOMLEFT", 18, 20)
+    end
+    pager(c, 420)
     finish(c)
     c:SetScript("OnHide", safe(function() self:Layer() end))
     self[key] = c
@@ -1466,11 +1769,14 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   local role = Plan.RoleOf(nil, UnitGroupRolesAssigned and UnitGroupRolesAssigned("player"), select(2, UnitClass("player")))
   c.you:SetText(self:Say(name) .. (seat and not Plan.IsOpen(seat) and seat:sub(1, 1) == role and ", " .. Plan.SeatName(seat) or ""))
   -- Without the picture the words move up and stay readable.
-  local drawn = pcall(c.map.Draw, c.map, plan, spot, nil, moves)
+  if not c:IsShown() or not c.plan or c.plan.encounter ~= plan.encounter then c.step = 0 end
+  c.plan, c.spot, c.moves = plan, spot, moves
+  local drawn = pcall(c.Step, c, 0)
   c.map:SetShown(drawn)
+  if c.keep then c.keep.label:SetText(db().pull and "Small map in fights: on" or "Small map in fights: off") end
   c.jobs:ClearAllPoints()
-  c.jobs:SetPoint("TOPLEFT", 18, drawn and -246 or -74)
-  local above = drawn and 318 or 146
+  c.jobs:SetPoint("TOPLEFT", 18, drawn and -266 or -74)
+  local above = drawn and 338 or 146
   local function tall(n)
     local ok, height = pcall(c.jobs.GetStringHeight, c.jobs)
     return ok and tonumber(height) or n * 34
@@ -1496,8 +1802,45 @@ function UI:FightStarted()
   if self.main then self.main:Hide() end
 end
 
+-- During the boss fight, for a raider who switched it on: their place and their
+-- jobs on a small map. It shows what was sent before the pull and never says when
+-- something happens: a wrong call in a fight is worse than none.
+function UI:ShowPull(encounter)
+  local mine = self.mine and not self.mine.over and self.mine or self.leading and self.plan and { plan = self.plan, names = self.names }
+  if not db().pull or not mine or secret(encounter) or mine.plan.encounter ~= tonumber(encounter) then return end
+  local p = self.pull
+  if not p then
+    p = window("WowCoachPull", 280, 230)
+    p:SetFrameStrata("MEDIUM")
+    p:ClearAllPoints()
+    local at = db().pullAt
+    if type(at) == "table" and tonumber(at[1]) and tonumber(at[2]) then p:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", tonumber(at[1]), tonumber(at[2]))
+    else p:SetPoint("RIGHT", -40, 0) end
+    p:SetScript("OnDragStop", safe(function()
+      p:StopMovingOrSizing()
+      db().pullAt = { p:GetLeft(), p:GetBottom() }
+    end))
+    p.map = map(p, 280, 180, 22, 40, true)
+    p.map:SetPoint("TOPLEFT")
+    pager(p, 280)
+    p.jobs = words(p, "GameFontHighlight", WHITE, 12)
+    p.jobs:SetPoint("TOPLEFT", 12, -188)
+    p.jobs:SetWidth(256)
+    finish(p)
+    self.pull = p
+  end
+  local lines, _, spot, own, moves = self:CardLines(mine.plan, mine.names, me())
+  p.plan, p.spot, p.moves, p.step = mine.plan, spot, moves, 0
+  p:Step(0)
+  p.jobs:SetText(table.concat(lines, "\n", 1, math.min(own, 4)))
+  local ok, height = pcall(p.jobs.GetStringHeight, p.jobs)
+  p:SetHeight(200 + math.max(14, ok and tonumber(height) or own * 28))
+  p:Show()
+end
+
 function UI:FightEnded()
   if inFight() then return end
+  if self.pull then self.pull:Hide() end
   if self.leading and self.plan then self:RaidChanged() end
   for i = 1, #held do say(held[i]) end
   for i = #held, 1, -1 do held[i] = nil end
@@ -1593,20 +1936,44 @@ end
 
 function UI:ClickText() return self.mine and not self.mine.over and not mayLead() and "your job" or "raid plan" end
 
+-- For PlanEditor.lua.
+ns.PlanKit = { box = box, edges = edges, words = words, button = button, safe = safe, inFight = inFight, PEN = PEN, SIGN = SIGN, DISC = DISC,
+  INK = INK, PANEL = PANEL, RAISED = RAISED, EDGE = EDGE, ORANGE = ORANGE, WHITE = WHITE, GREY = GREY, ROLE_COLOR = ROLE_COLOR,
+  LEFT = LEFT, RIGHT = RIGHT, MAP = MAP, STEPS = STEPS, HEIGHT = HEIGHT, FOOT = FOOT }
+
+-- Without PlanEditor.lua the plan can still be shown and sent.
+function UI:Edit() end
+function UI:Commit() end
+
 local events = CreateFrame("Frame")
 UI.eventFrame = events
 local HANDLERS = {
   CHAT_MSG_ADDON = function(...) UI:OnMessage(...) end,
   GROUP_ROSTER_UPDATE = function()
     -- Out of the group: a click no longer shows the job you had there.
-    if UI.mine and IsInGroup and not IsInGroup() then UI.mine.over = true end
+    local grouped = IsInGroup and IsInGroup() or false
+    if UI.mine and not grouped then UI.mine.over = true end
     UI:RaidChanged()
+    -- A new group: its plan, not the last one's.
+    if grouped and not UI.grouped then
+      if UI.mine and UI.mine.over then UI.mine = nil end
+      UI:Ask()
+    end
+    UI.grouped = grouped
   end,
   PLAYER_REGEN_DISABLED = function() UI:FightStarted() end,
-  ENCOUNTER_START = function() UI.encounter = true; UI:FightStarted() end,
+  ENCOUNTER_START = function(encounter)
+    UI.encounter = true
+    UI:FightStarted()
+    UI:ShowPull(encounter)
+  end,
   ENCOUNTER_END = function() UI.encounter = false; UI:FightEnded() end,
   -- After a reload or a loading screen the game says whether a boss is active.
-  PLAYER_ENTERING_WORLD = function() UI.encounter = encounterNow() end,
+  PLAYER_ENTERING_WORLD = function()
+    UI.encounter = encounterNow()
+    UI.grouped = IsInGroup and IsInGroup() or false
+    UI:Ask()
+  end,
   PLAYER_REGEN_ENABLED = function() UI:FightEnded() end,
 }
 events:SetScript("OnEvent", safe(function(_, event, ...) HANDLERS[event](...) end))

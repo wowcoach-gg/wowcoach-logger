@@ -8,6 +8,10 @@
 -- A group can stand elsewhere at one moment, and so can one person with a job:
 -- a moment's fifth cell "2:-14:30+3:0:22" moves the groups of spots 2 and 3,
 -- and a job's tenth cell "-14:30" is that person's own place then.
+-- What a leader drew on the map comes behind it, with a check of its own:
+--   ...~check~drawings~check
+-- One drawing is "moment,kind,colour,places,words", places in tenths of a yard.
+-- Moment 0 is the start. A plan without drawings has no such fields.
 
 local _, ns = ...
 ns = ns or {}
@@ -24,7 +28,9 @@ Plan.MAX_SPOTS, Plan.MAX_MOMENTS, Plan.MAX_JOBS = 12, 8, 36
 Plan.MAX_LABEL, Plan.MAX_NOTE, Plan.MAX_NAME = 260, 500, 64   -- bytes
 Plan.MAX_YARDS = 200
 Plan.MAX_FLOOR = 80         -- corners of the room's outline
-Plan.MAX_PARTS = 24
+Plan.MAX_DRAWN, Plan.MAX_MARKS, Plan.MAX_POINTS = 2600, 40, 24   -- drawings: bytes, how many, corners of one
+Plan.MAX_WORDS = 40         -- bytes of one word on the map
+Plan.MAX_PARTS = 40
 Plan.PART_SIZE = 220        -- the game takes 255 bytes in one message
 Plan.CHAT_SIZE = 240
 Plan.WAIT = 60              -- seconds to wait for the next piece of a plan
@@ -105,6 +111,39 @@ local function place(s)
   return x and y and { x = x, y = y } or nil
 end
 
+-- Drawings: A an arrow and L a line (places), C a circle (its middle and how
+-- wide), T words, M one of the game's eight raid signs (its number as colour).
+local KINDS = { A = { 4, 4 }, L = { 4, Plan.MAX_POINTS * 2 }, C = { 3, 3 }, T = { 2, 2 }, M = { 2, 2 } }
+
+local function readMarks(field, moments)
+  local out = {}
+  for i, c in ipairs(rows(field)) do
+    local kind, moment, color = KINDS[c[2] or ""], tonumber((c[1] or ""):match("^%d%d?$")), tonumber((c[3] or ""):match("^%d$"))
+    if i > Plan.MAX_MARKS or not kind or not moment or moment > moments or not color or color < 1 or color > (c[2] == "M" and 8 or 5) then return end
+    local at = {}
+    for _, v in ipairs(split(c[4] or "", ":")) do
+      local n = v:match("^%-?%d%d?%d?%d?$") and number(v, Plan.MAX_YARDS * 10)
+      if not n or #at >= kind[2] then return end
+      at[#at + 1] = n / 10
+    end
+    if #at < kind[1] or #at % 2 ~= kind[1] % 2 or c[2] == "C" and at[3] <= 0 then return end
+    local text = c[5] or ""
+    if #text > Plan.MAX_WORDS or (c[2] == "T") ~= (text ~= "") then return end
+    out[i] = { moment = moment, kind = c[2], color = color, at = at, text = text }
+  end
+  return out
+end
+
+local function writeMarks(marks)
+  local out = {}
+  for i, mark in ipairs(marks) do
+    local at = {}
+    for k, v in ipairs(mark.at) do at[k] = string.format("%d", math.floor(v * 10 + 0.5)) end
+    out[i] = table.concat({ mark.moment, mark.kind, mark.color, table.concat(at, ":"), escape(mark.text) }, ",")
+  end
+  return table.concat(out, ";")
+end
+
 local function short(s, size) return s ~= nil and #s <= size end
 
 function Plan.IsOpen(seat) return seat:sub(1, 1) == Plan.OPEN end
@@ -119,14 +158,15 @@ end
 -- every value is checked too, and a plan that makes no sense is refused whole.
 function Plan.Read(text)
   text = tostring(text or "")
-  if #text > Plan.MAX_TEXT + 100 then return nil, "This is not a WowCoach plan. Copy it from the raid plan page." end
+  if #text > Plan.MAX_TEXT + Plan.MAX_DRAWN + 100 then return nil, "This is not a WowCoach plan. Copy it from the raid plan page." end
   text = text:gsub("[\r\n]", ""):match("^%s*(.-)%s*$")
   if text:sub(1, 4) ~= "WC1~" then
     if text:match("^WC%d+~") then return nil, "This plan needs a newer version of the addon." end
     return nil, "This is not a WowCoach plan. Copy it from the raid plan page."
   end
   local f = split(text, "~")
-  if #text > Plan.MAX_TEXT or #f ~= 10 or Plan.Check(table.concat(f, "~", 1, 9)) ~= f[10] then
+  if (#f ~= 10 and #f ~= 12) or #table.concat(f, "~", 1, 10) > Plan.MAX_TEXT or Plan.Check(table.concat(f, "~", 1, 9)) ~= f[10]
+    or f[11] and (#f[11] > Plan.MAX_DRAWN or Plan.Check(f[11]) ~= f[12]) then
     return nil, "Part of the plan is missing. Copy it again."
   end
   local BROKEN = "This plan has a mistake in it. Copy it again from the raid plan page."
@@ -141,7 +181,7 @@ function Plan.Read(text)
   end
   local byRow = {}
   for i, c in ipairs(spots) do
-    local spot = { label = c[1], x = number(c[2], Plan.MAX_YARDS), y = number(c[3], Plan.MAX_YARDS) }
+    local spot = { row = i, label = c[1], x = number(c[2], Plan.MAX_YARDS), y = number(c[3], Plan.MAX_YARDS) }
     if not short(spot.label, Plan.MAX_LABEL) or not spot.x or not spot.y then return nil, BROKEN end
     -- The last cell says which roles stand here, such as "HMR", or E for an
     -- enemy and F for a friend, somebody the raid has to keep alive.
@@ -174,10 +214,10 @@ function Plan.Read(text)
         moves[spot] = to
       end
     end
-    plan.moments[i] = { title = c[1], when = c[2] or "", note = c[3] or "", moves = moves }
+    plan.moments[i] = { row = i, title = c[1], when = c[2] or "", note = c[3] or "", moves = moves }
   end
   for i, c in ipairs(jobs) do
-    local job = { moment = plan.moments[number(c[1], 100) or 0], label = c[4], hint = c[5] or "" }
+    local job = { row = i, moment = plan.moments[number(c[1], 100) or 0], label = c[4], hint = c[5] or "" }
     -- Who can do it. An empty cell means anybody.
     if (c[6] or "") ~= "" then
       if not c[6]:match("^[THMR]+$") then return nil, BROKEN end
@@ -208,6 +248,8 @@ function Plan.Read(text)
     end
     plan.jobs[i] = job
   end
+  plan.marks = readMarks(f[11] or "", #plan.moments)
+  if not plan.marks then return nil, BROKEN end
   -- Two jobs of one person sit on one seat. A job nobody had room for gets a
   -- seat of its own here, so the leader sees it and can give it to somebody.
   for i, job in ipairs(plan.jobs) do
@@ -486,10 +528,239 @@ function Plan.ChatLines(plan, names, show)
   return out
 end
 
+-- Changing a plan ---------------------------------------------------------------
+-- The leader's changes are made on the rows of the text, not on the plan that
+-- was read from it: cells this addon doesn't know stay as they are, and the new
+-- text goes through Plan.Read like any other. So a changed plan is still a plan
+-- for every raider's addon and for the website.
+
+local Edit = {}
+Plan.Edit = Edit
+
+function Edit.Open(text)
+  local f = split(text, "~")
+  return { head = { f[1], f[2], f[3], f[4] }, counts = split(f[5], "."), spots = rows(f[6]), floor = f[7], moments = rows(f[8]), jobs = rows(f[9]),
+    marks = Plan.Read(text).marks, kept = nil }
+end
+
+function Edit.Text(doc)
+  local function field(list)
+    local out = {}
+    for i, cells in ipairs(list) do
+      local row = {}
+      for c = 1, #cells do row[c] = escape(cells[c]) end
+      out[i] = table.concat(row, ",")
+    end
+    return table.concat(out, ";")
+  end
+  local text = table.concat({ doc.head[1], doc.head[2], doc.head[3], doc.head[4], table.concat(doc.counts, "."), field(doc.spots), doc.floor, field(doc.moments), field(doc.jobs) }, "~")
+  text = text .. "~" .. Plan.Check(text)
+  if #doc.marks == 0 then return text end
+  local drawn = writeMarks(doc.marks)
+  return text .. "~" .. drawn .. "~" .. Plan.Check(drawn)
+end
+
+-- Too long for one plan? In words for the leader, before Plan.Read refuses it.
+function Edit.Problem(doc)
+  local f = split(Edit.Text(doc), "~")
+  if #table.concat(f, "~", 1, 10) > Plan.MAX_TEXT then return "The plan is as long as it can be. Shorten or remove something first." end
+  if #doc.marks > Plan.MAX_MARKS or #(f[11] or "") > Plan.MAX_DRAWN then return "That is as much as the map can hold. Remove a drawing first." end
+end
+
+local function put(cells, i, value)
+  for c = #cells + 1, i do cells[c] = "" end
+  cells[i] = tostring(value)
+end
+
+-- Cuts at a whole letter, so what is typed always fits.
+function Edit.Set(cells, i, value, size) put(cells, i, (cut(clean(value), size or Plan.MAX_LABEL))) end
+
+-- "same" links jobs of one person: the row of the first one.
+local function root(doc, i)
+  for _ = 1, #doc.jobs do
+    local same = tonumber((doc.jobs[i][9] or ""):match("%d+$"))
+    if not same or not doc.jobs[same] then break end
+    i = same
+  end
+  return i
+end
+
+local function link(cells, to) put(cells, 9, (cells[9] or ""):match("^%a*") .. (to or "")) end
+
+-- Keeps the jobs for which keep(row, cells) is true. doc.kept: where each old
+-- row went, for the names of open jobs.
+local function keepJobs(doc, keep)
+  local roots, jobs, first, kept = {}, {}, {}, {}
+  for i in ipairs(doc.jobs) do roots[i] = root(doc, i) end
+  for i, cells in ipairs(doc.jobs) do
+    if keep(i, cells) then
+      jobs[#jobs + 1], kept[i] = cells, #jobs + 1
+      link(cells, first[roots[i]])
+      first[roots[i]] = first[roots[i]] or #jobs
+    end
+  end
+  doc.jobs, doc.kept = jobs, kept
+end
+
+function Edit.RemoveJob(doc, row) keepJobs(doc, function(i) return i ~= row end) end
+
+function Edit.AddJob(doc, moment)
+  doc.jobs[#doc.jobs + 1] = { tostring(moment), "-", "0", "New job", "", "", "", "", "", "" }
+end
+
+-- Only this one job goes to another seat ("T1", or "-" for an open job). The
+-- same person's other jobs stay together where they are.
+function Edit.SetSeat(doc, row, seat)
+  local cells, old, first = doc.jobs[row], root(doc, row), nil
+  for i, other in ipairs(doc.jobs) do
+    if i ~= row and root(doc, i) == old then first = first or i end
+  end
+  local mates = {}
+  for i in ipairs(doc.jobs) do if i ~= row and root(doc, i) == old then mates[#mates + 1] = i end end
+  for _, i in ipairs(mates) do link(doc.jobs[i], i ~= first and first or nil) end
+  link(cells)
+  put(cells, 2, seat)
+  -- The leader's word counts: a role that couldn't take the job now can.
+  local role = seat:match("^[THMR]")
+  if role and (cells[6] or "") ~= "" and not cells[6]:find(role, 1, true) then put(cells, 6, cells[6] .. role) end
+end
+
+-- to: old row -> new row, or nil when the moment is gone with its jobs.
+local function renumberMoments(doc, to)
+  keepJobs(doc, function(_, cells) return to[tonumber(cells[1])] ~= nil end)
+  for _, cells in ipairs(doc.jobs) do cells[1] = tostring(to[tonumber(cells[1])]) end
+  local marks = {}
+  for _, mark in ipairs(doc.marks) do
+    if mark.moment == 0 or to[mark.moment] then
+      mark.moment = mark.moment == 0 and 0 or to[mark.moment]
+      marks[#marks + 1] = mark
+    end
+  end
+  doc.marks = marks
+end
+
+function Edit.AddMoment(doc, behind)
+  local to = {}
+  for i = 1, #doc.moments do to[i] = i > behind and i + 1 or i end
+  renumberMoments(doc, to)
+  table.insert(doc.moments, behind + 1, { "New moment", "", "", "o", "" })
+end
+
+function Edit.RemoveMoment(doc, row)
+  local to = {}
+  for i = 1, #doc.moments do if i ~= row then to[i] = i > row and i - 1 or i end end
+  renumberMoments(doc, to)
+  table.remove(doc.moments, row)
+end
+
+function Edit.MoveMoment(doc, row, by)
+  local other, to = row + by, {}
+  if not doc.moments[other] then return end
+  for i = 1, #doc.moments do to[i] = i == row and other or i == other and row or i end
+  renumberMoments(doc, to)
+  doc.moments[row], doc.moments[other] = doc.moments[other], doc.moments[row]
+end
+
+-- "2:-14:30+3:0:22" as a table, row -> place, and back.
+local function readMoves(cell)
+  local out = {}
+  for _, part in ipairs((cell or "") ~= "" and split(cell, "+") or {}) do
+    local row, where = part:match("^(%d%d?):(.+)$")
+    if row then out[tonumber(row)] = where end
+  end
+  return out
+end
+
+local function writeMoves(cells, moves)
+  local list, out = {}, {}
+  for row in pairs(moves) do list[#list + 1] = row end
+  table.sort(list)
+  for i, row in ipairs(list) do out[i] = row .. ":" .. moves[row] end
+  put(cells, 5, table.concat(out, "+"))
+end
+
+local function yard(v) return math.max(-Plan.MAX_YARDS, math.min(Plan.MAX_YARDS, math.floor(v + 0.5))) end
+
+-- Moves a group: its usual place (moment 0), or where it stands at one moment.
+-- Back on its usual place it has no move any more.
+function Edit.MoveGroup(doc, row, moment, x, y)
+  x, y = yard(x), yard(y)
+  local spot = doc.spots[row]
+  if moment == 0 then
+    put(spot, 2, x)
+    put(spot, 3, y)
+    return
+  end
+  local moves, dx, dy = readMoves(doc.moments[moment][5]), tonumber(spot[2]) - x, tonumber(spot[3]) - y
+  moves[row] = dx * dx + dy * dy >= 1 and x .. ":" .. y or nil
+  writeMoves(doc.moments[moment], moves)
+end
+
+-- One person's own place at the moment of their job.
+function Edit.MovePerson(doc, job, x, y) put(doc.jobs[job], 10, yard(x) .. ":" .. yard(y)) end
+
+function Edit.AddGroup(doc) doc.spots[#doc.spots + 1] = { "New group", "0", "14", "" } end
+
+-- A role stands with one group.
+function Edit.SetRole(doc, row, role)
+  for i, cells in ipairs(doc.spots) do
+    if cells[4] ~= "E" and cells[4] ~= "F" then
+      local rest = (cells[4] or ""):gsub(role, "")
+      put(cells, 4, i == row and rest .. role or rest)
+    end
+  end
+end
+
+-- Its roles go to the first other group, its jobs back to their role's group.
+function Edit.RemoveGroup(doc, row)
+  local heir
+  for i, cells in ipairs(doc.spots) do
+    if i ~= row and cells[4] ~= "E" and cells[4] ~= "F" then heir = heir or i end
+  end
+  if not heir then return "A plan needs at least one group." end
+  put(doc.spots[heir], 4, (doc.spots[heir][4] or "") .. (doc.spots[row][4] or ""))
+  local function new(i) if i ~= row then return i > row and i - 1 or i end end
+  for _, cells in ipairs(doc.moments) do
+    if (cells[5] or "") ~= "" then
+      local moves = {}
+      for i, where in pairs(readMoves(cells[5])) do if new(i) then moves[new(i)] = where end end
+      writeMoves(cells, moves)
+    end
+  end
+  for _, cells in ipairs(doc.jobs) do
+    if cells[3] ~= "0" then cells[3] = tostring(new(tonumber(cells[3])) or 0) end
+    -- The groups a job is for, in order.
+    if (cells[7] or "") ~= "" then
+      local list = {}
+      for n in cells[7]:gmatch("%d+") do list[#list + 1] = new(tonumber(n)) end
+      cells[7] = table.concat(list, "+")
+    end
+  end
+  table.remove(doc.spots, row)
+end
+
+-- How many of a role the plan is for. Seats with a job stay.
+function Edit.SetCount(doc, role, by)
+  for i, r in ipairs(Plan.ROLES) do
+    if r == role then
+      local n = tonumber(doc.counts[i]) + by
+      if n < 0 or n > Plan.MAX_ROLE then return "" end
+      for _, cells in ipairs(doc.jobs) do
+        if cells[2]:sub(1, 1) == role and tonumber(cells[2]:sub(2)) > n then
+          return Plan.SeatName(role .. n + 1) .. " still has a job. Give it to somebody else first."
+        end
+      end
+      doc.counts[i] = tostring(n)
+    end
+  end
+end
+
 -- Messages between raiders -----------------------------------------------------
 --   P:id:part:parts:text   a piece of the plan line and the names
 --   G:id                   "it arrived"
 --   R:id                   "I pressed Got it"
+--   N:id:3.7               "pieces 3 and 7 didn't arrive"
+--   Q                      "I'm new here: is there a plan?"
 
 function Plan.Pack(plan, names, id)
   local list = {}
@@ -527,6 +798,17 @@ function Plan.Replaces(new, old)
   return by < from
 end
 
+-- The pieces of a sender's plan that didn't come, once nothing has for a while.
+-- Asked at most three times for one plan.
+function Plan.Missing(waiting, sender, id, now, quiet)
+  local w = waiting[sender] and waiting[sender][id]
+  if not w or now - w.at < quiet or (w.asked or 0) >= 3 then return end
+  local out = {}
+  for i = 1, w.n do if not w.parts[i] then out[#out + 1] = i end end
+  w.asked = (w.asked or 0) + 1
+  return table.concat(out, ".")
+end
+
 -- Collects the pieces. Returns the plan and the names once all are here.
 -- waiting: a table the caller keeps. A damaged or endless plan is dropped.
 -- Every plan has its own pieces: a late one of the last plan disturbs nothing.
@@ -556,12 +838,14 @@ function Plan.Take(waiting, sender, message, now)
   if w.got < n then return end
   mine[id] = nil
   local f = split(table.concat(w.parts), "~")
-  if #f ~= 12 or Plan.Check(f[11]) ~= f[12] then return end
-  local plan = Plan.Read(table.concat(f, "~", 1, 10))
+  -- 10 or 12 fields of the plan, then the names and their check.
+  if (#f ~= 12 and #f ~= 14) or Plan.Check(f[#f - 1]) ~= f[#f] then return end
+  local given = f[#f - 1]
+  local plan = Plan.Read(table.concat(f, "~", 1, #f - 2))
   if not plan then return end
   local names, used = {}, {}
-  if f[11] ~= "" then
-    for _, pair in ipairs(split(f[11], ";")) do
+  if given ~= "" then
+    for _, pair in ipairs(split(given, ";")) do
       local seat, name = pair:match("^([THMRJ]%d%d?)=(.+)$")
       name = name and unescape(name)
       -- A seat of this plan, and nobody in two of them.

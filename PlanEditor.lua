@@ -1,0 +1,700 @@
+-- Changing a raid plan in the game: moving groups and drawing on the map,
+-- moments, notes, jobs and groups. Every change is made on the plan's own text
+-- (Plan.Edit), so what the leader made is a plan like one from the website: it
+-- can be sent, saved, copied out and pasted anywhere.
+
+local _, ns = ...
+ns = ns or {}
+local Plan, UI, Kit = ns.Plan, ns.PlanUI, ns.PlanKit
+if not UI or not Kit then return end
+
+local Edit = Plan.Edit
+local box, edges, words, button, safe = Kit.box, Kit.edges, Kit.words, Kit.button, Kit.safe
+local INK, PANEL, RAISED, ORANGE, WHITE, GREY = Kit.INK, Kit.PANEL, Kit.RAISED, Kit.ORANGE, Kit.WHITE, Kit.GREY
+local LEFT, RIGHT = Kit.LEFT, Kit.RIGHT
+local JOBS, GROUPS = 4, 7   -- rows shown at once
+local UNDO = 40             -- changes that can be taken back
+
+local HINTS = {
+  move = "Drag a group to where it stands at this moment. In Setup you change where it starts.",
+  A = "Press where the arrow begins, let go where it points.",
+  L = "Press and draw.",
+  C = "Press in the middle and pull it as wide as it should be.",
+  T = "Click where the words go, type, then press Enter.",
+  M = "Click where the sign goes. Each sign is once on a map.",
+}
+
+-- Changing ---------------------------------------------------------------------
+
+-- What is still being typed counts, whatever the leader clicks next.
+function UI:Commit()
+  local field = self.typing
+  self.typing = nil
+  if field then field:ClearFocus() end
+end
+
+-- fn changes the rows of the plan and may return words for the leader instead:
+-- then nothing changes. True when the plan is a new one.
+function UI:Change(fn)
+  if not self.plan or Kit.inFight() then return end
+  local doc = Edit.Open(self.plan.text)
+  local problem = fn(doc) or Edit.Problem(doc)
+  local plan
+  if not problem then
+    plan, problem = Plan.Read(Edit.Text(doc))
+  end
+  if not plan then
+    self:Refresh()
+    if problem ~= "" then self:Status(problem) end
+    return
+  end
+  if plan.text == self.plan.text then return end
+  self.history = self.history or {}
+  table.insert(self.history, self.plan.text)
+  if #self.history > UNDO then table.remove(self.history, 1) end
+  -- An open job is called by its row, and rows may have moved.
+  local names = {}
+  for seat, name in pairs(self.names) do
+    if not Plan.IsOpen(seat) then names[seat] = name
+    else
+      local row = tonumber(seat:sub(2))
+      if doc.kept then row = doc.kept[row] end
+      if row then names[Plan.OPEN .. row] = name end
+    end
+  end
+  self:Use(plan, names)
+  return true
+end
+
+function UI:Use(plan, names)
+  local saved = WowCoachPlanDB.plans[tostring(plan.encounter)]
+  self:Keep(plan, saved and saved.base or plan.text)
+  self.names = Plan.Fill(plan, self.raid, names)
+  self.view = math.min(self.view or 1, #plan.moments + 1)
+  self.viewed = plan
+  self:Refresh()
+  self:Status(self:Behind() and "Changed. The raid still has the old plan until you send it." or "")
+end
+
+function UI:Undo()
+  self:Commit()
+  local text = self.history and table.remove(self.history)
+  local plan = text and Plan.Read(text)
+  if not plan then return self:Status("There is nothing to undo.") end
+  self:Use(plan, self.names)
+end
+
+function UI:StartOver()
+  self:Commit()
+  local saved = WowCoachPlanDB.plans[tostring(self.plan.encounter)]
+  local plan = saved and Plan.Read(saved.base)
+  if not plan or plan.text == self.plan.text then return self:Status("This is the plan as you pasted it.") end
+  table.insert(self.history, self.plan.text)
+  self:Use(plan, self.names)
+  self:Status("Back to the plan as you pasted it. Undo brings your changes back.")
+end
+
+local function row() return UI.view and UI.view - 1 or 0 end
+
+-- Fields -------------------------------------------------------------------------
+
+local function field(parent, width, height, hint, many)
+  local e = CreateFrame("EditBox", nil, parent)
+  e:SetSize(width, height)
+  e:SetFontObject("ChatFontNormal")
+  pcall(function() e:SetFont((e:GetFont()), 12, "") end)
+  e:SetAutoFocus(false)
+  e:SetTextInsets(8, 8, many and 6 or 0, many and 6 or 0)
+  if many then e:SetMultiLine(true) end
+  box(e, INK[1], INK[2], INK[3])
+  edges(e)
+  e.hint = words(e, "GameFontHighlight", { 0.42, 0.44, 0.5 }, 12)
+  e.hint:SetPoint(many and "TOPLEFT" or "LEFT", 8, many and -7 or 0)
+  e.hint:SetText(hint)
+  local function show() e.hint:SetShown((e:GetText() or "") == "" and UI.typing ~= e) end
+  -- value: what the plan says now. save: gets what was typed.
+  function e:Fill(value, save)
+    self.value, self.save = value, save
+    if UI.typing ~= self then self:SetText(value) end
+    show()
+  end
+  e:SetScript("OnEditFocusGained", function()
+    UI.typing = e
+    show()
+  end)
+  e:SetScript("OnEnterPressed", function() e:ClearFocus() end)
+  e:SetScript("OnEscapePressed", function()
+    e:SetText(e.value or "")
+    e:ClearFocus()
+  end)
+  e:SetScript("OnEditFocusLost", safe(function()
+    if UI.typing == e then UI.typing = nil end
+    show()
+    local text = e:GetText() or ""
+    if e.save and text ~= e.value then
+      e.value = text
+      e.save(text)
+    end
+  end))
+  return e
+end
+
+local function tool(parent, text, width, onClick)
+  local b = button(parent, text, width, false, function()
+    UI:Commit()
+    onClick()
+  end)
+  b:SetSize(width, 24)
+  b.on = CreateFrame("Frame", nil, b)
+  b.on:SetAllPoints(b)
+  edges(b.on, nil, ORANGE)
+  b.on:Hide()
+  return b
+end
+
+-- The panel ------------------------------------------------------------------------
+
+function UI:BuildEditor()
+  local f = self:Build()
+  if f.editor then return f.editor end
+  local level = f:GetFrameLevel() or 1
+
+  -- Under the map: what the mouse does on it.
+  local t = CreateFrame("Frame", nil, f)
+  t:SetPoint("TOPLEFT", 0, -Kit.MAP - Kit.STEPS)
+  t:SetSize(LEFT, Kit.HEIGHT - Kit.MAP - Kit.STEPS - Kit.FOOT)
+  t:SetFrameLevel(level + 10)
+  t:EnableMouse(true)
+  box(t, PANEL[1], PANEL[2], PANEL[3])
+  t.tools, t.signs, t.pens = {}, {}, {}
+  local x = 16
+  for _, one in ipairs({ { "move", "Move groups", 92 }, { "A", "Arrow", 56 }, { "L", "Draw", 52 }, { "C", "Circle", 56 }, { "T", "Words", 56 } }) do
+    local b = tool(t, one[2], one[3], function() self:Tool(one[1]) end)
+    b:SetPoint("TOPLEFT", x, -11)
+    t.tools[one[1]] = b
+    x = x + one[3] + 5
+  end
+  x = LEFT - 16
+  for _, one in ipairs({ { "Start over", 76, function() self:StartOver() end }, { "Clear map", 74, function()
+    self:Change(function(doc)
+      for i = #doc.marks, 1, -1 do if doc.marks[i].moment == row() then table.remove(doc.marks, i) end end
+    end)
+  end }, { "Undo", 50, function() self:Undo() end } }) do
+    local b = tool(t, one[1], one[2], one[3])
+    b:SetPoint("TOPRIGHT", x - LEFT, -11)
+    x = x - one[2] - 5
+    t[one[1]] = b
+  end
+  for i = 1, 8 do
+    local b = tool(t, "", 26, function() self:Tool("M", i) end)
+    b:SetPoint("TOPLEFT", 16 + (i - 1) * 30, -42)
+    local icon = b:CreateTexture(nil, "ARTWORK")
+    icon:SetTexture(Kit.SIGN .. i)
+    icon:SetSize(18, 18)
+    icon:SetPoint("CENTER")
+    t.signs[i] = b
+  end
+  for i, color in ipairs(Kit.PEN) do
+    local b = tool(t, "", 26, function()
+      self.pen = i
+      if self.tool == "move" or self.tool == "M" then self.tool = "A" end
+      self:DrawEditor()
+    end)
+    b:SetPoint("TOPLEFT", 272 + (i - 1) * 30, -42)
+    local dot = b:CreateTexture(nil, "ARTWORK")
+    dot:SetTexture(Kit.DISC)
+    dot:SetVertexColor(color[1], color[2], color[3])
+    dot:SetSize(14, 14)
+    dot:SetPoint("CENTER")
+    t.pens[i] = b
+  end
+  t.hint = words(t, "GameFontHighlight", GREY, 12)
+  t.hint:SetPoint("TOPLEFT", 17, -78)
+  t.hint:SetWidth(LEFT - 34)
+  t.hint:SetWordWrap(false)
+
+  -- Over the map: the mouse itself. It ends above the window's own buttons.
+  local touch = CreateFrame("Frame", nil, f.map)
+  touch:SetAllPoints(f.map)
+  touch:SetFrameLevel(level + 8)
+  touch:EnableMouse(true)
+  touch:SetScript("OnMouseDown", safe(function(_, key) self:Press(key) end))
+  touch:SetScript("OnMouseUp", safe(function() self:Release() end))
+  touch:SetScript("OnUpdate", safe(function() self:Pull() end))
+  t.touch = touch
+  t.write = field(touch, 190, 24, "Words, then Enter")
+  t.write:SetMaxLetters(Plan.MAX_WORDS)
+  t.write:Hide()
+
+  -- In place of the job list: the words of the plan.
+  local e = CreateFrame("Frame", nil, f.side)
+  e:SetAllPoints(f.side)
+  e:SetFrameLevel(level + 10)
+  e:EnableMouse(true)
+  box(e, PANEL[1], PANEL[2], PANEL[3])
+  edges(e, "L")
+  f.editor, e.under = e, t
+  e.head = words(e, "GameFontHighlight", WHITE, 15)
+  e.head:SetPoint("TOPLEFT", 18, -20)
+  e.head:SetWidth(RIGHT - 60)
+  e.head:SetWordWrap(false)
+  local sub = words(e, "GameFontHighlight", GREY, 12)
+  sub:SetPoint("TOPLEFT", 18, -41)
+  sub:SetText("Saved as you go. The raid sees it when you send it.")
+  e.copy = tool(e, "Copy the plan", 157, function() self:CopyOut() end)
+  e.copy:SetPoint("BOTTOMLEFT", 18, 18)
+  e.done = tool(e, "Done", 157, function() self:Edit(false) end)
+  e.done:SetPoint("BOTTOMRIGHT", -18, 18)
+
+  -- One moment.
+  local m = CreateFrame("Frame", nil, e)
+  m:SetPoint("TOPLEFT", 0, -62)
+  m:SetSize(RIGHT, 480)
+  e.moment = m
+  m.title = field(m, 200, 26, "Name of the moment")
+  m.title:SetPoint("TOPLEFT", 18, 0)
+  m.when = field(m, 118, 26, "When, like 0:21")
+  m.when:SetPoint("TOPRIGHT", -18, 0)
+  m.note = field(m, RIGHT - 36, 106, "What everybody does", true)
+  m.note:SetPoint("TOPLEFT", 18, -32)
+  local function addMoment()
+    if #self.plan.moments >= Plan.MAX_MOMENTS then return self:Status("A plan holds " .. Plan.MAX_MOMENTS .. " moments.") end
+    local at = row()
+    self.view = at + 2
+    self:Change(function(doc) Edit.AddMoment(doc, at) end)
+  end
+  x = 18
+  for _, one in ipairs({
+    { "Add moment", 92, addMoment },
+    { "Earlier", 68, function() self:Shift(-1) end },
+    { "Later", 60, function() self:Shift(1) end },
+    { "Delete", 66, function()
+      if #self.plan.moments < 2 then return self:Status("A plan needs at least one moment.") end
+      self:Change(function(doc) Edit.RemoveMoment(doc, row()) end)
+    end },
+  }) do
+    local b = tool(m, one[1], one[2], one[3])
+    b:SetPoint("TOPLEFT", x, -146)
+    x = x + one[2] + 13
+    m[one[1]] = b
+  end
+  m.head = words(m, "GameFontHighlight", GREY, 12)
+  m.head:SetPoint("TOPLEFT", 18, -184)
+  m.rows, m.from = {}, 0
+  for i = 1, JOBS do
+    local r = CreateFrame("Frame", nil, m)
+    r:SetPoint("TOPLEFT", 18, -202 - (i - 1) * 60)
+    r:SetSize(RIGHT - 36, 56)
+    r.label = field(r, 206, 25, "The job")
+    r.label:SetPoint("TOPLEFT")
+    r.hint = field(r, RIGHT - 36, 25, "A hint for whoever has it")
+    r.hint:SetPoint("TOPLEFT", 0, -27)
+    r.seat = tool(r, "", 84, function() self:ShowSeats(r) end)
+    r.seat:SetPoint("TOPLEFT", 210, 0)
+    r.gone = tool(r, "×", 26, function() self:Change(function(doc) Edit.RemoveJob(doc, r.job) end) end)
+    r.gone:SetPoint("TOPRIGHT")
+    m.rows[i] = r
+  end
+  m.add = tool(m, "Add a job", 92, function()
+    if #self.plan.jobs >= Plan.MAX_JOBS then return self:Status("A plan holds " .. Plan.MAX_JOBS .. " jobs.") end
+    m.from = 1000
+    self:Change(function(doc) Edit.AddJob(doc, row()) end)
+  end)
+  m.add:SetPoint("TOPLEFT", 18, -446)
+
+  -- The start: how many the plan is for, and the groups.
+  local g = CreateFrame("Frame", nil, e)
+  g:SetPoint("TOPLEFT", 0, -62)
+  g:SetSize(RIGHT, 480)
+  e.setup = g
+  local people = words(g, "GameFontHighlight", GREY, 12)
+  people:SetPoint("TOPLEFT", 18, -2)
+  people:SetText("The raid this plan is for")
+  g.counts = {}
+  for i, role in ipairs(Plan.ROLES) do
+    local at, color = 18 + (i - 1) * 82, Kit.ROLE_COLOR[role]
+    local name = words(g, "GameFontHighlight", color, 12)
+    name:SetPoint("TOPLEFT", at, -24)
+    name:SetText(Plan.ROLE_NAMES[role])
+    for _, by in ipairs({ -1, 1 }) do
+      local b = tool(g, by < 0 and "-" or "+", 22, function() self:Change(function(doc) return Edit.SetCount(doc, role, by) end) end)
+      b:SetPoint("TOPLEFT", at + (by < 0 and 0 or 50), -42)
+    end
+    local n = words(g, "GameFontHighlight", WHITE, 14)
+    n:SetPoint("CENTER", g, "TOPLEFT", at + 36, -54)
+    g.counts[role] = n
+  end
+  g.head = words(g, "GameFontHighlight", GREY, 12)
+  g.head:SetPoint("TOPLEFT", 18, -84)
+  g.head:SetText("Groups, and who stands there")
+  g.rows, g.from = {}, 0
+  for i = 1, GROUPS do
+    local r = CreateFrame("Frame", nil, g)
+    r:SetPoint("TOPLEFT", 18, -104 - (i - 1) * 32)
+    r:SetSize(RIGHT - 36, 28)
+    r.label = field(r, 172, 26, "Name of the group")
+    r.label:SetPoint("TOPLEFT")
+    r.roles = {}
+    for k, role in ipairs(Plan.ROLES) do
+      local b = tool(r, role, 26, function() self:Change(function(doc) Edit.SetRole(doc, r.spot, role) end) end)
+      b:SetSize(26, 26)
+      b:SetPoint("TOPLEFT", 177 + (k - 1) * 29, 0)
+      b:SetScript("OnEnter", function()
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(b, "ANCHOR_TOP")
+        GameTooltip:AddLine(Plan.ROLE_NAMES[role] .. (r.has[role] and " stands here" or ": click to put them here"))
+        GameTooltip:Show()
+      end)
+      b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+      r.roles[role] = b
+    end
+    r.gone = tool(r, "×", 26, function() self:Change(function(doc) return Edit.RemoveGroup(doc, r.spot) end) end)
+    r.gone:SetSize(26, 26)
+    r.gone:SetPoint("TOPRIGHT")
+    g.rows[i] = r
+  end
+  g.add = tool(g, "Add a group", 100, function()
+    if #self.plan.spots + #self.plan.enemies >= Plan.MAX_SPOTS then return self:Status("The map holds " .. Plan.MAX_SPOTS .. " groups and bosses.") end
+    g.from = 1000
+    self:Change(function(doc) Edit.AddGroup(doc) end)
+  end)
+  g.add:SetPoint("TOPLEFT", 18, -104 - GROUPS * 32 - 4)
+  g.moment = tool(g, "Add a moment", 110, addMoment)
+  g.moment:SetPoint("TOPLEFT", 124, -104 - GROUPS * 32 - 4)
+  for _, part in ipairs({ m, g }) do
+    part:EnableMouseWheel(true)
+    part:SetScript("OnMouseWheel", safe(function(_, delta)
+      self:Commit()
+      part.from = part.from - delta
+      self:DrawEditor()
+    end))
+  end
+
+  -- Who gets a job.
+  local seats = CreateFrame("Frame", nil, f)
+  seats:SetFrameStrata("FULLSCREEN_DIALOG")
+  seats:SetClampedToScreen(true)
+  seats:EnableMouse(true)
+  box(seats, RAISED[1], RAISED[2], RAISED[3])
+  edges(seats)
+  seats.buttons = {}
+  seats:Hide()
+  e.seats = seats
+
+  -- The whole plan as one line.
+  local c = CreateFrame("Frame", nil, f)
+  c:SetSize(460, 150)
+  c:SetPoint("CENTER")
+  c:SetFrameStrata("FULLSCREEN_DIALOG")
+  c:EnableMouse(true)
+  box(c, PANEL[1], PANEL[2], PANEL[3])
+  edges(c)
+  local title = words(c, "GameFontHighlight", WHITE, 15)
+  title:SetPoint("TOPLEFT", 18, -16)
+  title:SetText("Press Ctrl+C to copy the plan")
+  local how = words(c, "GameFontHighlight", GREY, 12)
+  how:SetPoint("TOPLEFT", 18, -38)
+  how:SetWidth(424)
+  how:SetText("The whole plan with your changes and drawings, without anybody's name.")
+  c.line = CreateFrame("EditBox", nil, c)
+  c.line:SetSize(424, 32)
+  c.line:SetPoint("TOPLEFT", 18, -64)
+  c.line:SetFontObject("ChatFontNormal")
+  c.line:SetAutoFocus(false)
+  c.line:SetMaxLetters(0)
+  c.line:SetTextInsets(10, 10, 0, 0)
+  box(c.line, INK[1], INK[2], INK[3])
+  edges(c.line, nil, { 0.5, 0.27, 0.05 })
+  c.line:SetScript("OnEscapePressed", function() c:Hide() end)
+  -- Only for copying: what is typed into it goes away again.
+  c.line:SetScript("OnTextChanged", function(line, typed)
+    if typed then
+      line:SetText(c.text)
+      line:HighlightText()
+    end
+  end)
+  c.close = tool(c, "Close", 90, function() c:Hide() end)
+  c.close:SetPoint("BOTTOMRIGHT", -18, 14)
+  c:Hide()
+  e.out = c
+  return e
+end
+
+function UI:Edit(on)
+  if on == (self.editing or false) then return end
+  if on and not self.plan then return end
+  self:Commit()
+  self.editing = on
+  self.drag, self.press = nil, nil
+  local f = self.main
+  if on then
+    self:BuildEditor()
+    self.tool, self.pen = "move", self.pen or 1
+    f.editor.moment.from, f.editor.setup.from = 0, 0
+  end
+  if f.editor then
+    f.editor:SetShown(on)
+    f.editor.under:SetShown(on)
+    f.editor.under.touch:SetShown(on)
+    f.editor.under.write:Hide()
+    f.editor.seats:Hide()
+    f.editor.out:Hide()
+  end
+  f.map.draft = false
+  f.map.hold = on
+  f.edit.label:SetText(on and "Done" or "Edit")
+  if f:IsShown() and self.plan then self:Refresh() end
+end
+
+function UI:Tool(name, sign)
+  self.tool, self.sign = name, sign or self.sign
+  self.main.editor.under.write:Hide()
+  self:DrawEditor()
+end
+
+function UI:Shift(by)
+  local at = row()
+  if at + by < 1 or at + by > #self.plan.moments then return end
+  self.view = self.view + by
+  self:Change(function(doc) Edit.MoveMoment(doc, at, by) end)
+end
+
+function UI:DrawEditor()
+  local e, plan = self.main.editor, self.plan
+  local t, m, g = e.under, e.moment, e.setup
+  e.seats:Hide()
+  for name, b in pairs(t.tools) do b.on:SetShown(self.tool == name) end
+  for i, b in ipairs(t.signs) do b.on:SetShown(self.tool == "M" and self.sign == i) end
+  for i, b in ipairs(t.pens) do b.on:SetShown(self.pen == i and self.tool ~= "M" and self.tool ~= "move") end
+  t.hint:SetText(HINTS[self.tool] .. (self.tool ~= "move" and " Right-click a drawing to remove it." or ""))
+  local at = row()
+  local moment = plan.moments[at]
+  m:SetShown(moment ~= nil)
+  g:SetShown(moment == nil)
+  if moment then
+    e.head:SetText("Edit: " .. moment.title)
+    m.title:Fill(moment.title, function(text)
+      if text:match("^%s*$") then return self:Refresh() end
+      self:Change(function(doc) Edit.Set(doc.moments[at], 1, text) end)
+    end)
+    m.when:Fill(moment.when, function(text) self:Change(function(doc) Edit.Set(doc.moments[at], 2, text) end) end)
+    m.note:Fill(moment.note, function(text) self:Change(function(doc) Edit.Set(doc.moments[at], 3, text, Plan.MAX_NOTE) end) end)
+    local jobs = {}
+    for _, job in ipairs(plan.jobs) do if job.moment == moment then jobs[#jobs + 1] = job end end
+    m.from = math.max(0, math.min(m.from, #jobs - JOBS))
+    m.head:SetText(#jobs == 0 and "Nobody has a job of their own here yet" or #jobs > JOBS and string.format("Jobs, %d to %d of %d. Scroll for the rest.", m.from + 1, m.from + JOBS, #jobs) or "Jobs")
+    for i, r in ipairs(m.rows) do
+      local job = jobs[i + m.from]
+      r:SetShown(job ~= nil)
+      if job then
+        local n = job.row
+        r.job, r.now = n, job.seat
+        r.label:Fill(job.label, function(text)
+          if text:match("^%s*$") then return self:Refresh() end
+          self:Change(function(doc) Edit.Set(doc.jobs[n], 4, text) end)
+        end)
+        r.hint:Fill(job.hint, function(text) self:Change(function(doc) Edit.Set(doc.jobs[n], 5, text) end) end)
+        local color = Kit.ROLE_COLOR[job.seat:sub(1, 1)]
+        r.seat.label:SetText(Plan.SeatName(job.seat))
+        r.seat.label:SetTextColor(color[1], color[2], color[3])
+      end
+    end
+  else
+    e.head:SetText("Edit: Setup")
+    for role, n in pairs(g.counts) do n:SetText(tostring(plan.counts[role])) end
+    g.from = math.max(0, math.min(g.from, #plan.spots - GROUPS))
+    for i, r in ipairs(g.rows) do
+      local spot = plan.spots[i + g.from]
+      r:SetShown(spot ~= nil)
+      if spot then
+        local n = spot.row
+        r.spot, r.has = n, {}
+        r.label:Fill(spot.label, function(text)
+          if text:match("^%s*$") then return self:Refresh() end
+          self:Change(function(doc) Edit.Set(doc.spots[n], 1, text) end)
+        end)
+        for role, b in pairs(r.roles) do
+          local here = plan.home[role] == spot
+          r.has[role] = here
+          b.on:SetShown(here)
+          local color = here and Kit.ROLE_COLOR[role] or { 0.4, 0.42, 0.47 }
+          b.label:SetTextColor(color[1], color[2], color[3])
+        end
+      end
+    end
+  end
+end
+
+-- Every seat the plan has, a column for each role.
+function UI:ShowSeats(r)
+  local p = self.main.editor.seats
+  if p:IsShown() and p.job == r.job then return p:Hide() end
+  p.job = r.job
+  local list, wide = { { "-", "Open job", 0, 0 } }, 0
+  for _, role in ipairs(Plan.ROLES) do
+    local count = self.plan.counts[role]
+    for n = 1, count do list[#list + 1] = { role .. n, Plan.SeatName(role .. n), wide + math.floor((n - 1) / 15), (n - 1) % 15 + 1 } end
+    wide = wide + math.ceil(count / 15)
+  end
+  for i, one in ipairs(list) do
+    local b = p.buttons[i]
+    if not b then
+      b = tool(p, "", 78, function()
+        p:Hide()
+        self:Change(function(doc) Edit.SetSeat(doc, p.job, b.seat) end)
+      end)
+      p.buttons[i] = b
+    end
+    b.seat = one[1]
+    b.label:SetText(one[2])
+    b.on:SetShown(one[1] == r.now or one[1] == "-" and Plan.IsOpen(r.now))
+    local color = Kit.ROLE_COLOR[one[1]:sub(1, 1)] or GREY
+    b.label:SetTextColor(color[1], color[2], color[3])
+    b:ClearAllPoints()
+    b:SetPoint("TOPLEFT", 6 + one[3] * 82, -6 - one[4] * 27)
+    b:Show()
+  end
+  for i = #list + 1, #p.buttons do p.buttons[i]:Hide() end
+  local tall = 0
+  for _, role in ipairs(Plan.ROLES) do tall = math.max(tall, math.min(15, self.plan.counts[role])) end
+  p:SetSize(8 + math.max(1, wide) * 82, 10 + (tall + 1) * 27)
+  p:ClearAllPoints()
+  p:SetPoint("TOPRIGHT", r.seat, "TOPLEFT", -6, 0)
+  p:Show()
+end
+
+function UI:CopyOut()
+  local c = self.main.editor.out
+  c.text = self.plan.text
+  c.line:SetText(c.text)
+  c:Show()
+  c.line:SetFocus()
+  c.line:HighlightText()
+end
+
+-- The mouse on the map ---------------------------------------------------------------
+
+local function round(v) return math.max(-Plan.MAX_YARDS, math.min(Plan.MAX_YARDS, math.floor(v * 10 + 0.5) / 10)) end
+
+local function add(mark)
+  mark.moment, mark.text = row(), mark.text or ""
+  UI:Change(function(doc)
+    if mark.kind == "M" then
+      for i = #doc.marks, 1, -1 do
+        local other = doc.marks[i]
+        if other.kind == "M" and other.moment == mark.moment and other.color == mark.color then table.remove(doc.marks, i) end
+      end
+    end
+    doc.marks[#doc.marks + 1] = mark
+  end)
+end
+
+function UI:Press(key)
+  self:Commit()
+  local map, write = self.main.map, self.main.editor.under.write
+  write:Hide()
+  if self.press then return end
+  local x, y, px, py = map:Cursor()
+  if key == "RightButton" then
+    local i = map:Mark(self.plan, row(), px, py)
+    if i then self:Change(function(doc) table.remove(doc.marks, i) end) end
+    return
+  end
+  if self.tool == "move" then
+    local group, job = map:Under(px, py)
+    if not group and not job then return end
+    -- A copy of the plan moves with the mouse: the raid's own copy, which may be
+    -- the same table, never does.
+    self.plan = Plan.Read(self.plan.text)
+    self.viewed = self.plan
+    self.press = { group = group, job = job, px = px, py = py }
+  elseif self.tool == "M" then
+    add({ kind = "M", color = self.sign or 8, at = { round(x), round(y) } })
+  elseif self.tool == "T" then
+    write:ClearAllPoints()
+    write:SetPoint("TOPLEFT", math.min(px, LEFT - 200), -math.max(4, py - 12))
+    write:Fill("", function(text)
+      write:Hide()
+      if not text:match("^%s*$") then add({ kind = "T", color = self.pen, at = { round(x), round(y) }, text = text }) end
+    end)
+    write:Show()
+    write:SetFocus()
+  else
+    self.press = { px = px, py = py, points = { { px, py } } }
+    map.draft = { kind = self.tool, color = self.pen, at = { x, y, self.tool == "C" and 0.1 or x, self.tool ~= "C" and y or nil } }
+  end
+end
+
+-- While the button is down.
+function UI:Pull()
+  local press = self.press
+  if not press then return end
+  local map = self.main.map
+  local x, y, px, py = map:Cursor()
+  if px == press.px and py == press.py then return end
+  press.px, press.py, press.moved = px, py, true
+  local plan, moment = self.plan, self.plan.moments[row()]
+  if press.job then
+    plan.jobs[press.job].at = { x = x, y = y }
+  elseif press.group then
+    for _, spot in ipairs(plan.spots) do
+      if spot.row == press.group then
+        if moment then moment.moves[spot] = { x = x, y = y } else spot.x, spot.y = x, y end
+      end
+    end
+  else
+    local at, first = map.draft.at, press.points[1]
+    if self.tool == "C" then at[3] = math.max(0.1, math.sqrt((px - first[1]) ^ 2 + (py - first[2]) ^ 2) / map.scale)
+    elseif self.tool == "A" then at[3], at[4] = x, y
+    else
+      local last = press.points[#press.points]
+      if (px - last[1]) ^ 2 + (py - last[2]) ^ 2 >= 25 and #press.points < 400 then
+        press.points[#press.points + 1] = { px, py }
+        if #press.points == 2 then at[3], at[4] = x, y else at[#at + 1], at[#at + 2] = x, y end
+      end
+    end
+  end
+  press.x, press.y = x, y
+  map:Draw(plan, nil, moment)
+end
+
+function UI:Release()
+  local press, map = self.press, self.main.map
+  if not press then return end
+  self.press = nil
+  local draft = map.draft
+  map.draft = false
+  if not press.moved then
+    -- A click without a pull: a circle of five yards, and nothing else.
+    if draft and draft.kind == "C" then return add({ kind = "C", color = draft.color, at = { round(draft.at[1]), round(draft.at[2]), 5 } }) end
+    return self:Refresh()
+  end
+  local at, x, y = row(), press.x, press.y
+  if press.job then
+    self:Change(function(doc) Edit.MovePerson(doc, press.job, x, y) end)
+  elseif press.group then
+    -- Dropped where it was: the copy that moved with the mouse goes.
+    if not self:Change(function(doc) Edit.MoveGroup(doc, press.group, at, x, y) end) then
+      self.plan = Plan.Read(self.plan.text)
+      self.viewed = self.plan
+      self:Refresh()
+    end
+  else
+    -- A long line keeps its shape with fewer corners.
+    local out, points = {}, #draft.at / 2
+    if draft.kind == "L" and points > Plan.MAX_POINTS then
+      for i = 0, Plan.MAX_POINTS - 1 do
+        local k = math.floor(i * (points - 1) / (Plan.MAX_POINTS - 1) + 0.5)
+        out[#out + 1], out[#out + 2] = round(draft.at[k * 2 + 1]), round(draft.at[k * 2 + 2])
+      end
+    else
+      for i, v in ipairs(draft.at) do out[i] = round(v) end
+    end
+    local wide = draft.kind == "C" and out[3] * map.scale or 0
+    if draft.kind ~= "C" then
+      for i = 3, #out, 2 do wide = math.max(wide, math.sqrt((out[i] - out[1]) ^ 2 + (out[i + 1] - out[2]) ^ 2) * map.scale) end
+    end
+    if wide < 8 then return self:Refresh() end   -- a slip of the hand
+    add({ kind = draft.kind, color = draft.color, at = out })
+  end
+end

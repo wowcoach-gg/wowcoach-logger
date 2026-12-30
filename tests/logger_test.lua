@@ -1351,7 +1351,7 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
     local file = line:match("^([%w]+%.lua)%s*$")
     if file then files[#files + 1] = file end
   end
-  assert(table.concat(files, " ") == "Core.lua Options.lua Plan.lua PlanMaps.lua PlanWindow.lua", table.concat(files, " "))
+  assert(table.concat(files, " ") == "Core.lua Options.lua Plan.lua PlanMaps.lua PlanWindow.lua PlanEditor.lua", table.concat(files, " "))
   for i = 3, #files do assert(loadfile(ADDON_DIR .. files[i]))("WowCoach", ns) end
 
   local dot = WCL.minimapDot
@@ -1418,6 +1418,86 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   ns.PlanUI:ShowDraft()
   assert(card.shown and layers[#layers] == "DIALOG", "alone it stays below the game's own questions")
   card.shown, main.shown = false, true
+  -- The leader changes the plan: every change is on the plan's own text.
+  local UI, P = ns.PlanUI, ns.Plan
+  local pasted = "WC1~2~1~Edit Boss~2.3.4.5~Boss,0,0,E;Tank,0,8,T;Close,0,-14,HM;Far,20,-14,R~~First,0:10,Stack up,,;Second,,,,2:9:9~1,T1,0,Hold it,,,,,b,;1,T1,0,Turn it,,,,,1,;2,-,0,Free job,,,,,,;2,H1,0,Heal,,,,,,"
+  pasted = pasted .. "~" .. P.Check(pasted)
+  assert(UI:Open(pasted)); UI:Refresh()
+  local mine = "Zed Last"
+  UI.raid = { UI.raid[1], { name = "Abe First", class = "MAGE", role = "R", rank = 0 }, { name = mine, class = "MAGE", role = "R", rank = 0 } }
+  UI.names = { J3 = mine }
+  main.edit.scripts.OnClick()
+  assert(UI.editing and main.editor.shown and main.map.hold)
+  local mouse = { 0, 0 }
+  main.map.Cursor = function(map) return map.x1 + mouse[1] / map.scale, map.y1 + mouse[2] / map.scale, mouse[1], mouse[2] end
+  local function drag(x1, y1, x2, y2)   -- in yards
+    local map = main.map
+    local function to(x, y) mouse[1], mouse[2] = (x - map.x1) * map.scale, (y - map.y1) * map.scale end
+    to(x1, y1); UI:Press("LeftButton")
+    for i = 1, 5 do to(x1 + (x2 - x1) * i / 5, y1 + (y2 - y1) * i / 5); UI:Pull() end
+    UI:Release()
+  end
+  -- What the raid has is never changed by dragging on the leader's screen.
+  UI.mine = { plan = UI.plan, names = {}, from = { id = "x" } }
+  drag(20, -14, 30, -20)
+  assert(UI.plan.home.R.x == 30 and UI.plan.home.R.y == -20 and UI.mine.plan.home.R.x == 20, "Setup: its usual place")
+  UI.mine = nil
+  main.steps.cells[2].scripts.OnClick()
+  drag(0, 8, 12, 3)
+  local first = UI.plan.moments[1]
+  assert(first.moves[UI.plan.home.T].x == 12 and UI.plan.home.T.y == 8, "a moment: only then")
+  drag(12, 3, 0, 8)
+  assert(not next(UI.plan.moments[1].moves), "back home is no move")
+  UI.pen = 2; UI:Tool("A"); drag(-10, -10, -4, 2)
+  UI:Tool("C"); drag(5, 5, 9, 5)
+  UI:Tool("M", 3); drag(1, 1, 1, 1); drag(2, 2, 2, 2)
+  local marks = UI.plan.marks
+  assert(#marks == 3 and marks[1].kind == "A" and marks[1].color == 2 and marks[1].at[4] == 2 and marks[2].at[3] == 4 and marks[3].at[1] == 2, "one sign of a kind")
+  UI:Tool("L"); drag(3, 3, 3.1, 3); assert(#UI.plan.marks == 3, "a slip of the hand draws nothing")
+  mouse[1], mouse[2] = (-7 - main.map.x1) * main.map.scale, (-4 - main.map.y1) * main.map.scale
+  UI:Press("RightButton"); assert(#UI.plan.marks == 2 and UI.plan.marks[1].kind == "C", "a right-click takes the arrow away")
+  UI:Undo(); assert(#UI.plan.marks == 3)
+  -- Words. What is still being typed counts when the leader clicks elsewhere.
+  local title = main.editor.moment.title
+  title.scripts.OnEditFocusGained(); title:SetText("Go ~ | now;,")
+  title.ClearFocus = function(e) e.scripts.OnEditFocusLost() end
+  main.steps.cells[3].scripts.OnClick()
+  assert(UI.plan.moments[1].title == "Go ~  now;,", UI.plan.moments[1].title)
+  -- The first moment goes with its jobs and drawings; the open job keeps its name.
+  main.steps.cells[2].scripts.OnClick()
+  UI:Change(function(doc) P.Edit.RemoveMoment(doc, 1) end)
+  assert(#UI.plan.moments == 1 and #UI.plan.jobs == 2 and #UI.plan.marks == 0 and UI.names.J1 == mine and UI.plan.moments[1].moves[UI.plan.home.T].x == 9)
+  UI:Undo(); assert(#UI.plan.jobs == 4 and UI.plan.jobs[2].seat == "T1" and #UI.plan.marks == 3)
+  -- One of a person's two jobs goes to somebody else; the other stays.
+  UI:Change(function(doc) P.Edit.SetSeat(doc, 1, "T2") end)
+  assert(UI.plan.jobs[1].seat == "T2" and UI.plan.jobs[2].seat == "T1")
+  local three = P.Edit.Open(pasted)
+  P.Edit.AddJob(three, 1); three.jobs[5][2], three.jobs[5][9] = "T1", "1"
+  P.Edit.SetSeat(three, 1, "-")
+  assert(three.jobs[1][9] == "b" and three.jobs[2][9] == "" and three.jobs[5][9] == "2", "the other two stay one person")
+  assert(UI:Change(function() return "No." end) == nil and UI.plan.jobs[1].seat == "T2", "a refused change changes nothing")
+  -- The same text pasted again opens the changed plan; Start over is the pasted one.
+  local changed = UI.plan.text
+  UI:CopyOut(); assert(main.editor.out.line:GetText() == changed)
+  assert(UI:Open(pasted).text == changed, "nobody's work is lost")
+  UI:StartOver(); assert(UI.plan.text == pasted)
+  UI:Undo(); assert(UI.plan.text == changed)
+  -- A copied line is a plan for anybody, drawings and all, also in pieces.
+  local waiting, got = {}, nil
+  for _, part in ipairs(P.Pack(UI.plan, { T1 = "Me" }, "11000000000aaaaaaaa")) do got = P.Take(waiting, "You", part, 1) end
+  assert(got.text == changed and #got.marks == 3 and got.marks[1].kind == "A")
+  local f10 = changed:match("^(.*)~[^~]*~%x+$")
+  for _, bad in ipairs({ "1,A,1,0:0,", "9,M,1,0:0,", "1,M,9,0:0,", "1,A,6,0:0:1:1,", "1,X,1,0:0,", "1,C,1,0:0:0,", "1,T,1,0:0,", "1,A,1,0:0:9999:1,", "1,M,1,0:0,words", "1,T,1,0:0," .. ("x"):rep(41), (("1,M,1,0:0,;"):rep(41):sub(1, -2)) }) do
+    assert(not P.Read(f10 .. "~" .. bad .. "~" .. P.Check(bad)), bad)
+  end
+  assert(not P.Read(changed:sub(1, -2) .. (changed:sub(-1) == "0" and "1" or "0")), "a damaged drawing")
+  main.edit.scripts.OnClick(); assert(not UI.editing and not main.editor.shown and not main.map.hold)
+  -- The small map in a fight: only if it is switched on, and only for this boss.
+  UI:ShowPull(2); assert(not UI.pull)
+  WowCoachPlanDB.pull = true
+  UI:ShowPull(3); assert(not UI.pull)
+  UI:ShowPull(2); assert(UI.pull.shown)
+  UI:FightEnded(); assert(not UI.pull.shown)
   dot.scripts.OnClick(dot, "LeftButton")
   assert(not main.shown, "a second click closes it")
   assert(not world.logging)
