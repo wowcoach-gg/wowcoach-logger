@@ -24,6 +24,7 @@ local TRIES = 6             -- times one piece is sent again when the game says 
 local KEPT = 21600          -- seconds a sent plan can be sent again after a reload
 local ROWS = 9              -- seats shown at once in the leader's window
 local CARD = 640            -- the tallest a card gets
+local PULL = 110            -- the tallest the words under the small map get
 local PEN = { ORANGE, { 0.95, 0.27, 0.22 }, { 0.36, 0.85, 0.4 }, { 0.35, 0.65, 1 }, WHITE }  -- colours of drawings
 local SIGN = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_"
 
@@ -210,6 +211,17 @@ end
 
 -- Opening and changing ---------------------------------------------------------
 
+-- The names of one plan for another of the same boss. An open job is called by
+-- its row, so it keeps its person only where it is the same job.
+function UI.Carry(from, to, names)
+  local out = {}
+  for seat, name in pairs(names or {}) do
+    local old, new = Plan.JobsOf(from, seat)[1], Plan.JobsOf(to, seat)[1]
+    if not Plan.IsOpen(seat) or old and new and old.label == new.label and old.moment.title == new.moment.title then out[seat] = name end
+  end
+  return out
+end
+
 function UI:Open(text)
   local plan, problem = Plan.Read(text)
   if not plan then return nil, problem end
@@ -223,8 +235,15 @@ function UI:Open(text)
       if own then plan = own end
     elseif type(saved.base) == "string" and saved.base ~= saved.text then before = saved.text end
   end
-  self.history = before and { { text = before, other = true } } or {}
+  self.history = {}
   self:ReadRaid()
+  local own = before and Plan.Read(before)
+  if own then
+    local key = tostring(plan.encounter)
+    local last = db().last[key]
+    self.history[1] = { text = before, names = self.plan and self.plan.text == before and self.names or nil, last = last, base = saved.base, other = true }
+    db().last[key] = UI.Carry(own, plan, last)
+  end
   self.names = Plan.Fill(plan, self.raid, nil, db().last[tostring(plan.encounter)])
   self:Keep(plan, base)
   return plan
@@ -287,6 +306,7 @@ function UI:Pick(seat, name)
   tidy(db().roles, 400)
   person.guess = false
   self:Remember()
+  self:Picked(seat, name)
   self:Refresh()
   local changes = Plan.Changes(self.plan, before, self.names, function(n) return self:Say(n) end)
   if #changes > 0 then self:Status(table.concat(changes, " ", 1, math.min(3, #changes))) end
@@ -383,6 +403,13 @@ function UI:LeftGroup()
   self.waiting, self.wants, self.wanted, self.taken = {}, {}, {}, {}
   db().sent = nil
   if self.mine then self.mine.over = true end
+  -- What was on the screen for that group goes with it.
+  self.readOwn, self.readWhole = nil, nil
+  if self.card and self.card.planId then
+    self.card.planId = false
+    self.card:Hide()
+  end
+  if self.pull then self.pull:Hide() end
 end
 
 -- The plan we sent, for people who come later, also after our own reload.
@@ -930,6 +957,7 @@ local function map(parent, width, height, top, bottom, near)
   local over = CreateFrame("Frame", nil, m)
   over:SetAllPoints(m)
   m.over = over
+  pcall(function() m:SetClipsChildren(true) end)   -- nothing is drawn beside the map
   top, bottom = top or 14, bottom or 14
 
   local function pin(i)
@@ -1107,7 +1135,7 @@ local function map(parent, width, height, top, bottom, near)
     for _, to in ipairs(moves or {}) do
       if not seen[to.number] then
         seen[to.number] = true
-        all[#all + 1] = { label = "", count = to.number, x = to.x, y = to.y, number = true }
+        all[#all + 1] = { label = "", count = tostring(to.number), x = to.x, y = to.y, number = true }
       end
       if to.from then paths[#paths + 1] = { to.from, to } end
     end
@@ -1145,7 +1173,7 @@ local function map(parent, width, height, top, bottom, near)
       x1, y1, scale = self.hold[1], self.hold[2], self.hold[3]
     end
     self.x1, self.y1, self.scale = x1, y1, scale
-    local function at(p) return (p.x - x1) * scale + (p.aside or 0), -(p.y - y1) * scale end
+    local function at(p) return (p.x - x1) * scale, -(p.y - y1) * scale end
     local function apart(a, b)
       local ax, ay = at(a)
       local bx, by = at(b)
@@ -1180,27 +1208,14 @@ local function map(parent, width, height, top, bottom, near)
       i = joined and 1 or i + 1
     end
     -- "Go to 1 on the map": then every number is a place, no group shows how
-    -- many it is, and a second number goes beside the first.
+    -- many it is. Places too close to tell apart are one marker with all numbers.
     local numbers = {}
-    for _, s in ipairs(all) do
-      if s.number then
-        local function free()
-          local x = at(s)
-          if x < 14 or x > width - 14 then return false end
-          for _, other in ipairs(numbers) do if apart(s, other) < CLOSE then return false end end
-          return true
-        end
-        if not free() then
-          for step = 1, 12 do
-            s.aside = step * 23
-            if free() then break end
-            s.aside = -step * 23
-            if free() then break end
-            s.aside = nil
-          end
-        end
-        numbers[#numbers + 1] = s
-      end
+    for i = #all, 1, -1 do if all[i].number then table.insert(numbers, 1, table.remove(all, i)) end end
+    for i = 1, #numbers do
+      local s = numbers[i]
+      local with
+      for _, other in ipairs(all) do if other.number and apart(s, other) < CLOSE then with = other break end end
+      if with then with.count = with.count .. ", " .. s.count else all[#all + 1] = s end
     end
     if #numbers > 0 then for _, group in ipairs(groups) do group.count = nil end end
 
@@ -2009,7 +2024,7 @@ function UI:ShowCard(plan, names, name, id, check, draft)
     c.more = words(c, "GameFontHighlight", GREY, 12)
     c.more:SetPoint("BOTTOM", 0, 56)
     c.more:SetText("Scroll for the rest")
-    c.scrolled, c.over = 0, 0
+    c.scrolled, c.over, c.said = 0, 0, false
     -- by: 1 is down. True when it moved.
     function c:Scroll(by)
       local to = math.max(0, math.min(self.over, self.scrolled + by * 40))
@@ -2063,6 +2078,9 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   c.view:SetSize(384, shown)
   c.body:SetSize(384, long)
   c.over = long - shown
+  -- New words are read from the top.
+  local said = c.jobs:GetText()
+  if said ~= c.said then c.scrolled, c.said = 0, said end
   c.scrolled = math.min(c.scrolled, c.over)
   c.view:SetVerticalScroll(c.scrolled)
   c.more:SetShown(c.scrolled < c.over)
@@ -2106,6 +2124,7 @@ function UI:ShowPull(encounter)
     p.jobs = words(p, "GameFontHighlight", WHITE, 12)
     p.jobs:SetPoint("TOPLEFT", 12, -188)
     p.jobs:SetWidth(256)
+    p.jobs:SetJustifyV("TOP")
     finish(p)
     self.pull = p
   end
@@ -2113,8 +2132,12 @@ function UI:ShowPull(encounter)
   p.plan, p.spot, p.moves, p.own, p.step = mine.plan, spot, moves, rows(mine.plan, seat), 0
   p:Step(0)
   p.jobs:SetText(table.concat(lines, "\n", 1, math.min(own, 4)))
+  -- It lies over the fight, so it stays small however long the words are.
+  p.jobs:SetHeight(0)
   local ok, height = pcall(p.jobs.GetStringHeight, p.jobs)
-  p:SetHeight(200 + math.max(14, ok and tonumber(height) or own * 28))
+  height = math.max(14, math.min(PULL, ok and tonumber(height) or own * 28))
+  p.jobs:SetHeight(height)
+  p:SetHeight(200 + height)
   p:Show()
 end
 
@@ -2169,6 +2192,7 @@ function UI:SelfCheck()
   try("the plan window", function() return self:Build() ~= nil end)
   if example then
     try("the map", function() self.main.map:Draw(example); return #example.floor .. " lines" end)
+    if self.plan then pcall(self.Refresh, self) end   -- the leader's own view again
     try("your card", function() self:ShowCard(example, {}, me(), nil, true); return self.checkCard:GetHeight() end)
   else
     row("the map and your card", false, "paste a plan first, then check again")
@@ -2242,6 +2266,7 @@ ns.PlanKit = { window = window, finish = finish, box = box, edges = edges, words
 -- Without PlanEditor.lua the plan can still be shown and sent.
 function UI:Edit() end
 function UI:Commit() end
+function UI:Picked() end
 
 local events = CreateFrame("Frame")
 UI.eventFrame = events

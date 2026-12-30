@@ -363,6 +363,7 @@ function Pad:Up(button)
   if not self.eaten[button] then return pass(true) end
   self.eaten[button] = nil
   pass(false)
+  self:CheckMap((self:Root()))
   if button == "PAD1" and self.map and UI.press then UI:Release() end
 end
 
@@ -399,7 +400,7 @@ function Pad:Tick(dt)
       local far = at[1] * at[1] + at[2] * at[2]
       if far > long then x, y, long = at[1], at[2], far end
     end
-    if long > 0.03 then
+    if long > 0.03 and not trigger() then
       local map, at = UI.main.map, UI.main.map.pad
       at[1] = math.max(4, math.min(map:GetWidth() - 4, at[1] + x * SPEED * dt))
       at[2] = math.max(4, math.min(map:GetHeight() - 4, at[2] - y * SPEED * dt))
@@ -466,7 +467,12 @@ function Pad:Wake()
     f:Hide()
   end
   local root, _, waiting = self:Root()
-  if not root and not waiting then return end
+  self:CheckMap(root)
+  if not root and not waiting then
+    -- A fight can begin in the middle of a press: the game has everything back.
+    if not next(self.eaten) then pass(true) ask(f.EnableGamePadButton, f, false) end
+    return
+  end
   f:Show()
   ask(f.EnableGamePadButton, f, true)
   if not self.map then ask(f.EnableGamePadStick, f, false) end

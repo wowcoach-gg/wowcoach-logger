@@ -604,6 +604,7 @@ local function put(cells, i, value)
 end
 
 -- Cuts at a whole letter, so what is typed always fits.
+function Edit.Words(value) return (cut(clean(value), Plan.MAX_WORDS)) end
 function Edit.Set(cells, i, value, size) put(cells, i, (cut(clean(value), size or Plan.MAX_LABEL))) end
 
 -- "same" links jobs of one person: the row of the first one.
@@ -618,18 +619,20 @@ end
 
 local function link(cells, to) put(cells, 9, (cells[9] or ""):match("^%a*") .. (to or "")) end
 
--- Keeps the jobs for which keep(row, cells) is true. doc.kept: where each old
--- row went, for the names of open jobs.
+-- Keeps the jobs for which keep(row, cells) is true. doc.kept is for the names
+-- of open jobs, which are called by the first job of one person: where that one
+-- went, or the first that is left of them.
 local function keepJobs(doc, keep)
   local roots, jobs, first, kept = {}, {}, {}, {}
   for i in ipairs(doc.jobs) do roots[i] = root(doc, i) end
   for i, cells in ipairs(doc.jobs) do
     if keep(i, cells) then
-      jobs[#jobs + 1], kept[i] = cells, #jobs + 1
+      jobs[#jobs + 1] = cells
       link(cells, first[roots[i]])
       first[roots[i]] = first[roots[i]] or #jobs
     end
   end
+  for i in ipairs(roots) do if roots[i] == i then kept[i] = first[i] end end
   doc.jobs, doc.kept = jobs, kept
 end
 
@@ -649,6 +652,11 @@ function Edit.SetSeat(doc, row, seat)
   local mates = {}
   for i in ipairs(doc.jobs) do if i ~= row and root(doc, i) == old then mates[#mates + 1] = i end end
   for _, i in ipairs(mates) do link(doc.jobs[i], i ~= first and first or nil) end
+  if first and old == row then
+    doc.kept = {}
+    for i in ipairs(doc.jobs) do doc.kept[i] = i end
+    doc.kept[row] = first   -- the person stays with the others
+  end
   link(cells)
   put(cells, 2, seat)
   -- The leader's word counts: a role that couldn't take the job now can.

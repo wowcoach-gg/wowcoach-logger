@@ -49,24 +49,6 @@ local function moved(names, where)
   return out
 end
 
--- Going back: people keep what they were given since then, and who lost a job
--- with the change has it again.
-local function returned(now, before, kept, plan)
-  local where, taken = nil, {}
-  if kept then
-    where = {}
-    for old, new in pairs(kept) do where[new] = old end
-  end
-  local out = moved(now, where)
-  for seat, name in pairs(out) do
-    if #Plan.JobsOf(plan, seat) == 0 then out[seat] = nil else taken[name] = true end
-  end
-  for seat, name in pairs(before or {}) do
-    if not out[seat] and not taken[name] then out[seat], taken[name] = name, true end
-  end
-  return out
-end
-
 local function last(plan, names)
   local all, key = WowCoachPlanDB.last, tostring(plan.encounter)
   if names then all[key] = names end
@@ -124,17 +106,32 @@ function UI:Use(plan, names)
   self:Status(self:Behind() and "Changed. The raid still has the old plan until you send it." or "")
 end
 
+-- Somebody was chosen for a job: Undo keeps that, back to where the job was new.
+function UI:Picked(seat, name)
+  for i = #(self.history or {}), 1, -1 do
+    local was, from = self.history[i], seat
+    if was.other then return end
+    if Plan.IsOpen(seat) and was.kept then
+      from = nil
+      for old, new in pairs(was.kept) do if Plan.OPEN .. new == seat then from = Plan.OPEN .. old end end
+    end
+    local plan = from and Plan.Read(was.text)
+    if not plan or #Plan.JobsOf(plan, from) == 0 then return end
+    local names, cannot = Plan.Put(plan, self.raid, was.names or {}, from, name)
+    if cannot then return end
+    was.names, was.last, seat = names, moved(names), from
+  end
+end
+
 function UI:Undo()
   self:Commit()
   local was = self.history and table.remove(self.history)
   local plan = was and Plan.Read(was.text)
   if not plan then return self:Status("There is nothing to undo.") end
-  if was.other then
-    last(plan, was.last)
-    return self:Use(plan, was.names)
-  end
-  if last(plan) then last(plan, returned(last(plan), was.last, was.kept, plan)) end
-  self:Use(plan, returned(self.names, was.names, was.kept, plan))
+  last(plan, was.last or {})
+  local saved = WowCoachPlanDB.plans[tostring(plan.encounter)]
+  if was.base and saved then saved.base = was.base end   -- another plan was pasted over this one
+  self:Use(plan, was.names or was.last)
 end
 
 function UI:StartOver()
@@ -143,13 +140,8 @@ function UI:StartOver()
   local plan = saved and Plan.Read(saved.base)
   if not plan or plan.text == self.plan.text then return self:Status("This is the plan as you pasted it.") end
   self:Before(nil, true)
-  -- An open job keeps its person only where it is the same job.
-  local names = {}
-  for seat, name in pairs(self.names) do
-    local now, new = Plan.JobsOf(self.plan, seat)[1], Plan.JobsOf(plan, seat)[1]
-    if not Plan.IsOpen(seat) or now and new and now.label == new.label and now.moment.title == new.moment.title then names[seat] = name end
-  end
-  self:Use(plan, names)
+  last(plan, self.Carry(self.plan, plan, last(plan)))
+  self:Use(plan, self.Carry(self.plan, plan, self.names))
   self:Status("Back to the plan as you pasted it. Undo brings your changes back.")
 end
 
@@ -720,7 +712,7 @@ function UI:Press(key)
       return self:Grab(x, y)
     end
     write("", px, py, function(text)
-      if not text:match("^%s*$") then add({ kind = "T", color = self.pen, at = { round(x), round(y) }, text = text }) end
+      if not Edit.Words(text):match("^%s*$") then add({ kind = "T", color = self.pen, at = { round(x), round(y) }, text = Edit.Words(text) }) end
     end)
   else
     self.press = { px = px, py = py, points = { { px, py } } }
@@ -799,6 +791,7 @@ function UI:Release()
     if press.write then
       write(self.plan.marks[press.mark].text, press.px0, press.py0, function(text)
         self:Change(function(doc)
+          text = Edit.Words(text)
           if text:match("^%s*$") then table.remove(doc.marks, press.mark) else doc.marks[press.mark].text = text end
         end)
       end)

@@ -1400,7 +1400,7 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   assert(counts() == "14 You, Tank, Close", counts())
   -- With places to go to, every number on the map is one of them.
   main.map:Draw(plan, plan.spots[3], nil, { { number = 1, x = 0, y = 8 }, { number = 2, x = 1, y = 8 } })
-  assert(counts() == "1 |2 ", counts())
+  assert(counts() == "1, 2 ", counts())
   -- Your own card opens wholly in front of the window, which goes dark; a click
   -- beside the card closes it.
   local layers = {}
@@ -1748,7 +1748,7 @@ test("consent: the open world and a place that asks, also when the game refuses 
   WCL = deadmines(); WCL.db.mode = "ask"; world.rejectStop = true
   enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
   for _ = 1, 20 do WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(5) end
-  assert(world.logging and countChat("WoW is still recording") == 1 and not (WCL.state.run and WCL.state.run.key:find("33")))
+  assert(world.logging and #world.popups == 0 and countChat("WoW is still recording") == 1 and not (WCL.state.run and WCL.state.run.key:find("33")))
   world.rejectStop = false; advance(15); assert(not world.logging and #world.popups > 0)
   -- It had to wait, and the player is back where they said yes.
   WCL = deadmines(); WCL.db.mode = "ask"; limit()
@@ -2018,20 +2018,98 @@ test("an ordinary raider's own draft is not on the small map, and saved lists ha
   end)
 end)
 
-test("numbers of places to go to stay on the map and apart", function()
+test("places to go to are shown where they are, close ones as one", function()
   inRaid(function(UI, P, text)
     UI:Show(); assert(UI:Open(text)); UI:Refresh()
     local map, moves = UI.main.map, {}
-    for i = 1, 6 do moves[i] = { number = i, x = 300, y = 0 } end
+    for i = 1, 8 do moves[i] = { number = i, x = 186 + i * 2, y = 0 } end
     map:Draw(UI.plan, nil, nil, moves)
-    local at = {}
+    local seen = {}
     for _, d in ipairs(map.dots) do
-      if d.count.shown and tonumber(d.count:GetText()) then at[#at + 1] = d.dot.point[4] end
+      local said = d.count.shown and tostring(d.count:GetText())
+      for n in (said or ""):gmatch("%d+") do
+        local x = map.at(moves[tonumber(n)])
+        assert(math.abs(d.dot.point[4] - x) < 17, n .. " is where it is")
+        seen[tonumber(n)] = true
+      end
     end
-    assert(#at == 6, #at)
-    table.sort(at)
-    assert(at[1] >= 14 and at[6] <= 640 - 14, at[6])
-    for i = 2, 6 do assert(at[i] - at[i - 1] >= 17) end
+    assert(#seen == 8, #seen)
+  end)
+end)
+
+test("leaving: the old group's card goes, and a new group's plan is always shown", function()
+  inRaid(function(UI, P, text, fire, count)
+    fire("GROUP_ROSTER_UPDATE")
+    local function send(names)
+      for _, part in ipairs(P.Pack(P.Read(text), names, P.NewId(1, GetServerTime(), "Lea Der"))) do UI:OnMessage("WOWCOACHPLAN", part, "RAID", "Lea-Der") end
+    end
+    send({ R1 = "Test Player" }); advance(5)
+    local card = UI.card
+    assert(card.shown and card.planId)
+    fire("GROUP_LEFT", 1); assert(not card.shown and not card.planId)
+    fire("GROUP_ROSTER_UPDATE"); world.sent = {}
+    card.ok.scripts.OnClick(); assert(count("^R:") == 0)
+    send({ R1 = "Test Player", R2 = "Rai Der" }); assert(card.shown, "the same job, another raid")
+    -- New words are read from the top.
+    card.jobs.GetStringHeight = function() return 900 end
+    UI:ShowMine(); for _ = 1, 40 do card:Scroll(1) end; assert(card.scrolled == card.over)
+    UI:ShowMine(); assert(card.scrolled == card.over, "the same words stay where they were")
+    advance(5); send({ R2 = "Test Player" }); assert(card.scrolled == 0 and card.more.shown)
+    -- The small map in a fight stays small.
+    WowCoachPlanDB.pull = true; UI:ShowPull(1)
+    UI.pull.jobs.GetStringHeight = function() return 1200 end
+    UI:ShowPull(1); assert(UI.pull.height == 310, UI.pull.height)
+  end)
+end)
+
+test("Undo: everybody as before, choices made since stay, also over another plan", function()
+  inRaid(function(UI, P, text, fire, count, ns)
+    assert(loadfile(ADDON_DIR .. "PlanEditor.lua"))("WowCoach", ns)
+    local head = "WC1~1~1~Test Boss~1.1.1.2~Boss,0,0,E;All,0,8,THMR~~Pull,0:00,,~"
+    local function open(jobs, names)
+      WowCoachPlanDB = nil
+      UI:Show(); local plan = assert(UI:Open(planText(ns, head .. jobs))); UI:Refresh()
+      UI.names = names; UI:Remember()
+      return plan
+    end
+    local function who() return table.concat({ UI.names.J1 or "-", UI.names.J2 or "-", UI.names.J3 or "-", UI.names.J4 or "-" }, "|") end
+    local T, L, R = "Test Player", "Lea Der", "Rai Der"
+    -- Four jobs, three people: whoever lost theirs doesn't keep the one they got instead.
+    local four = "1,-,0,One,,;1,-,0,Two,,;1,-,0,Three,,;1,-,0,Four,,"
+    open(four, { J1 = R, J2 = L, J3 = T })
+    UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); assert(who() == "Lea Der|Test Player|Rai Der|-", who())
+    UI:Undo(); assert(who() == "Rai Der|Lea Der|Test Player|-", who())
+    -- Chosen after the change: Undo of the change doesn't take that back.
+    UI:Change(function(doc) P.Edit.Set(doc.moments[1], 1, "Pulling") end)
+    UI:Pick("J4", R); assert(UI.names.J4 == R)
+    UI:Undo(); assert(UI.names.J4 == R and UI.plan.moments[1].title == "Pull", who())
+    -- Two jobs of one person: without the first they still have the second.
+    local two = "1,-,0,One,,,,,;1,-,0,Two,,,,,1;1,-,0,Three,,,,,"
+    open(two, { J1 = R, J3 = L })
+    UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end)
+    assert(UI.names.J1 == R and UI.names.J2 == L and WowCoachPlanDB.last["1"].J1 == R, who())
+    open(two, { J1 = R, J3 = L })
+    UI:Change(function(doc) P.Edit.SetSeat(doc, 1, "R1") end); assert(UI.names.J2 == R and UI.names.R1 ~= R, who())
+    open(two, { J1 = L, J3 = R })
+    UI:Change(function(doc) P.Edit.SetSeat(doc, 1, "R1") end); assert(UI.names.J2 == L and UI.names.J3 == R, who())
+    -- Start over: a job that isn't the same one forgets its person, for next week too.
+    local before = open(four, { J1 = R, J2 = L }).text
+    UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); UI:StartOver()
+    assert(not WowCoachPlanDB.last["1"].J1, "what J1 remembered was Two")
+    -- Another plan for the same boss pasted over a changed one.
+    open(four, { J1 = R, J2 = L, J3 = T })
+    UI:Change(function(doc) P.Edit.Set(doc.moments[1], 1, "Mine") end)
+    local own = UI.plan.text
+    assert(UI:Open(planText(ns, head .. "1,-,0,Other,,;1,-,0,Else,,"))); UI:Undo()
+    assert(UI.plan.text == own and who() == "Rai Der|Lea Der|Test Player|-", who())
+    UI:StartOver(); assert(UI.plan.text == before, "back to its own pasted text")
+    -- Words on the map end at a whole letter.
+    assert(P.Edit.Words(("é"):rep(21)) == ("é"):rep(20))
+    -- The check puts the leader's view back.
+    UI.view = 2; UI:Refresh(); local shown
+    local draw = UI.main.map.Draw
+    UI.main.map.Draw = function(m, plan, mine, moment, ...) shown = moment; return draw(m, plan, mine, moment, ...) end
+    UI:SelfCheck(); assert(shown and shown.row == 1)
   end)
 end)
 
@@ -2089,6 +2167,19 @@ test("editing: Undo keeps people, a broken drag leaves nothing, typed words surv
     Pad:Press("PADRSHOULDER"); assert(not turned and UI.press)
     Pad.Turn = turn
     Pad:Press("PAD2"); assert(not UI.press and UI.plan.spots[1].x == 0 and not Pad.map)
+    -- A card came in while A was held: letting go draws nothing behind it.
+    Pad:EnterMap(touch); map.pad = { 5, 5 }; UI:Tool("A")
+    x = 0; UI:Press("LeftButton"); x = 60; UI:Pull()
+    local drawn = #UI.plan.marks
+    Pad.Root = function() return UI.card or fakeFrame(), function() end end
+    Pad.eaten.PAD1 = 1; Pad:Up("PAD1"); assert(#UI.plan.marks == drawn and not UI.press and not Pad.map)
+    -- With a trigger held the stick is the game's.
+    Pad.Root = function() return UI.main, function() end end
+    Pad:EnterMap(touch); map.pad = { 100, 100 }; Pad.sticks = { Left = { 1, 0 } }
+    local down = _G.IsKeyDown
+    _G.IsKeyDown = function() return true end; Pad:Tick(0.25); assert(map.pad[1] == 100)
+    _G.IsKeyDown = function() return false end; Pad:Tick(0.25); assert(map.pad[1] > 100)
+    _G.IsKeyDown = down; Pad:LeaveMap(); UI:Tool("move")
     -- A card over the map: the buttons are the card's.
     Pad:EnterMap(touch)
     Pad.Root = function() return UI.card or fakeFrame(), function() end end
