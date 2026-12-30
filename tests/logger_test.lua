@@ -1390,6 +1390,16 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   assert(counts() == "2 Tank|5 Far|7 Close", counts())
   main.steps.cells[2].scripts.OnClick()
   assert(counts() == "14 Tank, Close, Far", counts())
+  -- The website lets groups land a yard or two beside each other: still one.
+  stack = "WC1~2~1~Stack Boss~2.3.4.5~Boss,0,0,E;Tank,0,8,T;Close,0,-14,HM;Far,90,-14,R~~All in,0:10,,,2:5:5+3:7:5+4:7:5~"
+  local plan = assert(ns.PlanUI:Open(stack .. "~" .. ns.Plan.Check(stack)))
+  main.map:Draw(plan, nil, plan.moments[1])
+  assert(counts() == "14 Tank, Close, Far", counts())
+  main.map:Draw(plan, plan.spots[3], plan.moments[1])
+  assert(counts() == "14 You, Tank, Close", counts())
+  -- With places to go to, every number on the map is one of them.
+  main.map:Draw(plan, plan.spots[3], nil, { { number = 1, x = 0, y = 8 }, { number = 2, x = 1, y = 8 } })
+  assert(counts() == "1 |2 ", counts())
   dot.scripts.OnClick(dot, "LeftButton")
   assert(not main.shown, "a second click closes it")
   assert(not world.logging)

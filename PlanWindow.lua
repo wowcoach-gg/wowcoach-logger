@@ -642,6 +642,9 @@ end
 -- picture it shows the outline of the room.
 -- moment: shows where the groups stand then, with a line from where they were.
 -- moves: where "you" go during the fight, as numbers.
+-- Markers closer than this many pixels would hide each other's numbers.
+local CLOSE = 17
+
 -- top, bottom: the room words over the map take from it. near: show only where
 -- people stand, not the whole room.
 local function map(parent, width, height, top, bottom, near)
@@ -685,21 +688,8 @@ local function map(parent, width, height, top, bottom, near)
         all[#all + 1] = { x = s.x, y = s.y, ghost = true, label = "" }
       end
       local here = s == mine
-      -- Groups that stand in one place are one marker with everybody in it.
-      local with
-      for _, g in ipairs(groups) do
-        if (g.x - p.x) ^ 2 + (g.y - p.y) ^ 2 < 1 then with = with or g end
-      end
-      if with then
-        with.label = here and "You, " .. with.label or with.label .. ", " .. s.label
-        with.here, with.moved = with.here or here, with.moved or moved
-        people = people + (with.count or 0)
-        with.count = people > 0 and people or nil
-        if with.color ~= ROLE_COLOR[first or ""] then with.color = nil end
-      else
-        with = { label = here and "You" or s.label, x = p.x, y = p.y, here = here, moved = moved, color = ROLE_COLOR[first or ""], count = people > 0 and people or nil }
-        groups[#groups + 1], all[#all + 1] = with, with
-      end
+      local group = { label = here and "You" or s.label, x = p.x, y = p.y, here = here, moved = moved, color = ROLE_COLOR[first or ""], count = people > 0 and people or nil }
+      groups[#groups + 1], all[#all + 1] = group, group
     end
     table.sort(all, function(a, b) return (a.here and 2 or a.ghost and 0 or 1) < (b.here and 2 or b.ghost and 0 or 1) end)
     for _, e in ipairs(#plan.enemies > 0 and plan.enemies or { { label = "Boss", x = 0, y = 0 } }) do
@@ -733,7 +723,49 @@ local function map(parent, width, height, top, bottom, near)
     local scale = math.min((width - 40) / (maxX - minX), (height - top - bottom) / (maxY - minY))
     local x1 = (minX + maxX) / 2 - width / scale / 2
     local y1 = (minY + maxY) / 2 - (top + (height - top - bottom) / 2) / scale
-    local function at(p) return (p.x - x1) * scale, -(p.y - y1) * scale end
+    local function at(p) return (p.x - x1) * scale + (p.aside or 0), -(p.y - y1) * scale end
+    local function apart(a, b)
+      local ax, ay = at(a)
+      local bx, by = at(b)
+      return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
+    end
+
+    -- Groups so close that their numbers would cover each other are one marker
+    -- in the middle of them, with everybody in it.
+    local i = 1
+    while i <= #groups do
+      local a, joined = groups[i], false
+      for k = i + 1, #groups do
+        local b = groups[k]
+        if apart(a, b) < CLOSE then
+          local n, m = a.size or 1, b.size or 1
+          a.x, a.y, a.size = (a.x * n + b.x * m) / (n + m), (a.y * n + b.y * m) / (n + m), n + m
+          a.label = b.here and b.label .. ", " .. a.label or a.label .. ", " .. b.label
+          a.here, a.moved = a.here or b.here, a.moved or b.moved
+          local people = (a.count or 0) + (b.count or 0)
+          a.count = people > 0 and people or nil
+          if a.color ~= b.color then a.color = nil end
+          table.remove(groups, k)
+          for at, other in ipairs(all) do if other == b then table.remove(all, at) break end end
+          joined = true
+          break
+        end
+      end
+      -- The marker went to the middle: look at every group again.
+      i = joined and 1 or i + 1
+    end
+    -- "Go to 1 on the map": then every number is a place, no group shows how
+    -- many it is, and a second number goes beside the first.
+    local numbers = {}
+    for _, s in ipairs(all) do
+      if s.number then
+        for _, other in ipairs(numbers) do
+          if apart(s, other) < CLOSE then s.aside = (s.aside or 0) + select(1, at(other)) - select(1, at(s)) + 23 end
+        end
+        numbers[#numbers + 1] = s
+      end
+    end
+    if #numbers > 0 then for _, group in ipairs(groups) do group.count = nil end end
 
     self.pictured = picture(self, self.tiles, plan.encounter, x1, y1, width, height, scale)
 
@@ -778,6 +810,11 @@ local function map(parent, width, height, top, bottom, near)
       local size = s.boss and (near and 26 or 34) or s.ghost and 12 or s.own and 16 or near and 22 or 26
       local color = s.friend and { 0.3, 0.8, 0.45 } or (s.here or s.own or s.number or s.moved) and ORANGE or s.color or { 0.72, 0.75, 0.8 }
       local skull = s.boss and not s.friend
+      -- Where markers touch, a place to go to is on top, then your own group.
+      local layer = s.number and 5 or s.here and 3 or 0
+      d.dark:SetDrawLayer("ARTWORK", layer)
+      d.dot:SetDrawLayer("ARTWORK", layer + 1)
+      d.core:SetDrawLayer("ARTWORK", layer + 2)
       d.dot:SetTexture(skull and SKULL or DISC)
       d.dot:SetSize(size, size)
       if skull then d.dot:SetVertexColor(1, 1, 1) else d.dot:SetVertexColor(color[1], color[2], color[3]) end
@@ -801,13 +838,15 @@ local function map(parent, width, height, top, bottom, near)
         local ok, long = pcall(d.text.GetStringWidth, d.text)
         long = ok and tonumber(long) or #tostring(s.label) * 7
         local half, best, least = size / 2 + 5, nil, nil
-        for order, side in ipairs(s.y < 0 and { "above", "below", "right", "left" } or { "below", "above", "right", "left" }) do
-          local lx = side == "right" and x + half or side == "left" and x - half - long or x - long / 2
-          local ly = side == "above" and y + half + 14 or side == "below" and y - half or y + 7
+        for order, side in ipairs(s.y < 0 and { "above", "below", "right", "left", "above >", "above <", "below >", "below <" } or { "below", "above", "right", "left", "below >", "below <", "above >", "above <" }) do
+          -- ">": the name begins over the marker, "<": it ends there.
+          local lx = side == "right" and x + half or side == "left" and x - half - long
+            or side:find(">", 1, true) and x - size / 2 or side:find("<", 1, true) and x + size / 2 - long or x - long / 2
+          local ly = side:find("above", 1, true) and y + half + 14 or side:find("below", 1, true) and y - half or y + 7
           local bad = order * 3
           local function covers(ax, ay, bx, by)
             local w, h = math.min(lx + long, bx) - math.max(lx, ax), math.min(ly, ay) - math.max(ly - 14, by)
-            if w > 0 and h > 0 then bad = bad + 40 + w * h end
+            if w > 0 and h > 0 then bad = bad + 60 + w * h end
           end
           for _, p in ipairs(all) do
             if p ~= s then
@@ -822,7 +861,7 @@ local function map(parent, width, height, top, bottom, near)
         end
         -- The card says the boss's name above the map: rather none here than
         -- one across another.
-        if near and s.boss and #plan.enemies < 2 and least >= 40 then d.text:SetText("")
+        if near and s.boss and #plan.enemies < 2 and least >= 60 then d.text:SetText("")
         else names[#names + 1] = { best[2], best[3], best[4], best[5] } end
         d.text:ClearAllPoints()
         d.text:SetPoint("TOPLEFT", over, "TOPLEFT", best[2], best[3])
