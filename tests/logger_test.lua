@@ -1748,8 +1748,8 @@ test("consent: the open world and a place that asks, also when the game refuses 
   WCL = deadmines(); WCL.db.mode = "ask"; world.rejectStop = true
   enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
   for _ = 1, 20 do WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(5) end
-  assert(world.logging and #world.popups == 0 and countChat("WoW is still recording") == 1 and not (WCL.state.run and WCL.state.run.key:find("33")))
-  world.rejectStop = false; advance(15); assert(not world.logging and #world.popups > 0)
+  assert(world.logging and #popups("WOWCOACH_ASK") == 0 and countChat("WoW is still recording") == 1 and not (WCL.state.run and WCL.state.run.key:find("33")))
+  world.rejectStop = false; advance(15); assert(not world.logging and #popups("WOWCOACH_ASK") > 0)
   -- It had to wait, and the player is back where they said yes.
   WCL = deadmines(); WCL.db.mode = "ask"; limit()
   enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
@@ -1863,7 +1863,7 @@ test("over the limit: switched to Ask while we wait, so it asks", function()
   WCL.known, WCL.logging = true, false
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
   WCL.db.mode = "ask"; advance(25)
-  assert(not world.logging and #world.popups > 0)
+  assert(not world.logging and #popups("WOWCOACH_ASK") > 0)
 end)
 
 -- A raid of three around the player, with the game's messages in world.sent.
@@ -2090,8 +2090,8 @@ test("Undo: everybody as before, choices made since stay, also over another plan
     assert(UI.names.J1 == R and UI.names.J2 == L and WowCoachPlanDB.last["1"].J1 == R, who())
     open(two, { J1 = R, J3 = L })
     UI:Change(function(doc) P.Edit.SetSeat(doc, 1, "R1") end); assert(UI.names.J2 == R and UI.names.R1 ~= R, who())
-    open(two, { J1 = L, J3 = R })
-    UI:Change(function(doc) P.Edit.SetSeat(doc, 1, "R1") end); assert(UI.names.J2 == L and UI.names.J3 == R, who())
+    open(two, { J1 = T, J3 = R })
+    UI:Change(function(doc) P.Edit.SetSeat(doc, 1, "R1") end); assert(UI.names.J2 == T and UI.names.J3 == R, who())
     -- Start over: a job that isn't the same one forgets its person, for next week too.
     local before = open(four, { J1 = R, J2 = L }).text
     UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); UI:StartOver()
