@@ -5,6 +5,9 @@
 --   WC1~encounter~version~boss~seats per role~spots~floor outline~moments~jobs~check
 -- "~" splits fields, ";" rows and "," cells. It carries its own job names, so
 -- a new boss needs no new version of this addon. Nothing in it is ever run.
+-- A group can stand elsewhere at one moment, and so can one person with a job:
+-- a moment's fifth cell "2:-14:30+3:0:22" moves the groups of spots 2 and 3,
+-- and a job's tenth cell "-14:30" is that person's own place then.
 
 local _, ns = ...
 ns = ns or {}
@@ -95,6 +98,13 @@ local function number(s, limit)
   if n and n == n and n >= -limit and n <= limit then return n end
 end
 
+-- "-14:30" is a place on the map, in yards from the boss.
+local function place(s)
+  local x, y = tostring(s or ""):match("^(%-?%d%d?%d?):(%-?%d%d?%d?)$")
+  x, y = number(x, Plan.MAX_YARDS), number(y, Plan.MAX_YARDS)
+  return x and y and { x = x, y = y } or nil
+end
+
 local function short(s, size) return s ~= nil and #s <= size end
 
 function Plan.IsOpen(seat) return seat:sub(1, 1) == Plan.OPEN end
@@ -153,7 +163,18 @@ function Plan.Read(text)
   end
   for i, c in ipairs(moments) do
     if not short(c[1], Plan.MAX_LABEL) or not short(c[2] or "", Plan.MAX_LABEL) or not short(c[3] or "", Plan.MAX_NOTE) then return nil, BROKEN end
-    plan.moments[i] = { title = c[1], when = c[2] or "", note = c[3] or "" }
+    -- The fourth cell is for the website: whose moment it is.
+    if not (c[4] or ""):match("^o?%d?%d?$") then return nil, BROKEN end
+    local moves = {}
+    if (c[5] or "") ~= "" then
+      for _, part in ipairs(split(c[5], "+")) do
+        local row, where = part:match("^(%d%d?):(.+)$")
+        local spot, to = byRow[tonumber(row or 0)], place(where)
+        if not spot or not to or moves[spot] then return nil, BROKEN end
+        moves[spot] = to
+      end
+    end
+    plan.moments[i] = { title = c[1], when = c[2] or "", note = c[3] or "", moves = moves }
   end
   for i, c in ipairs(jobs) do
     local job = { moment = plan.moments[number(c[1], 100) or 0], label = c[4], hint = c[5] or "" }
@@ -181,6 +202,10 @@ function Plan.Read(text)
       end
     end
     job.same = tonumber((c[9] or ""):match("%d+$"))
+    if (c[10] or "") ~= "" then
+      job.at = place(c[10])
+      if not job.at then return nil, BROKEN end
+    end
     plan.jobs[i] = job
   end
   -- Two jobs of one person sit on one seat. A job nobody had room for gets a
@@ -367,6 +392,54 @@ function Plan.PlaceOf(plan, seat, role, known)
   if plan.home.H == plan.home.M and plan.home.M == plan.home.R then return plan.home.H end
 end
 
+-- Where a group stands at a moment. No moment means its usual place.
+function Plan.Stand(spot, moment) return moment and moment.moves[spot] or spot end
+
+-- Where one person stands at a moment: a place of their own if their job then
+-- has one, else with their group, wherever that is then.
+function Plan.PlaceAt(plan, seat, role, known, moment)
+  for _, job in ipairs(Plan.JobsOf(plan, seat)) do
+    if job.at and job.moment == moment then return job.at end
+  end
+  local spot = Plan.PlaceOf(plan, seat, role, known)
+  return spot and Plan.Stand(spot, moment)
+end
+
+local function yards(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
+
+-- How far from the boss, for everybody who reads it without the map.
+function Plan.Away(plan, p)
+  local boss = plan.enemies[1] and plan.enemies[1].label or ""
+  return "about " .. math.floor(yards(p, { x = 0, y = 0 }) + 0.5) .. " yards from " .. (boss ~= "" and boss or "the boss")
+end
+
+-- The moments at which one person leaves their usual place. The same place has
+-- the same number, so the map shows it once. from: their usual place. If we
+-- don't know which group is theirs, they get every group's moves, with its name
+-- in spot.
+function Plan.Moves(plan, seat, role, known)
+  local usual, out, last = Plan.PlaceOf(plan, seat, role, known), {}, 0
+  local function go(moment, to, from, spot)
+    if from and yards(to, from) < 1 then return end
+    local n
+    for _, other in ipairs(out) do
+      if yards(other, to) < 2 then n = n or other.number end
+    end
+    if not n then last = last + 1; n = last end
+    out[#out + 1] = { moment = moment, x = to.x, y = to.y, number = n, from = from, spot = spot }
+  end
+  for _, moment in ipairs(plan.moments) do
+    local to = Plan.PlaceAt(plan, seat, role, known, moment)
+    if to then go(moment, to, usual)
+    else
+      for _, spot in ipairs(plan.spots) do
+        if moment.moves[spot] then go(moment, moment.moves[spot], spot, spot) end
+      end
+    end
+  end
+  return out
+end
+
 function Plan.JobsOf(plan, seat)
   local out = {}
   for _, job in ipairs(plan.jobs) do
@@ -396,10 +469,15 @@ function Plan.ChatLines(plan, names, show)
         end
       end
     end
+    for _, spot in ipairs(plan.spots) do
+      local to = moment.moves[spot]
+      if to and yards(to, spot) >= 1 then add(spot.label .. " moves: " .. Plan.Away(plan, to)) end
+    end
     for _, job in ipairs(plan.jobs) do
       if job.moment == moment then
+        local hint = job.hint .. (job.at and (job.hint ~= "" and ", " or "") .. Plan.Away(plan, job.at) or "")
         local who = names[job.seat] and show(names[job.seat]) or Plan.IsOpen(job.seat) and "nobody yet" or Plan.SeatName(job.seat)
-        add(job.label .. " = " .. who .. (job.hint ~= "" and " (" .. job.hint .. ")" or ""))
+        add(job.label .. " = " .. who .. (hint ~= "" and " (" .. hint .. ")" or ""))
       end
     end
     if moment.note ~= "" then add(moment.note) end

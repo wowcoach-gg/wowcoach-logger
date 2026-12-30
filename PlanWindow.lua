@@ -555,14 +555,36 @@ local function button(parent, text, width, main, onClick)
 end
 
 -- The room from above: its outline, the boss, the spots, and "you" in orange.
+-- moment: shows where the groups stand then. moves: where "you" go during the
+-- fight, as numbers, each with a line from the usual place.
 local function map(parent, width, height)
   local m = CreateFrame("Frame", nil, parent)
   m:SetSize(width, height)
   box(m, 0.09, 0.1, 0.13)
-  m.dots, m.lines = {}, {}
-  function m:Draw(plan, mine)
+  m.dots, m.lines, m.paths = {}, {}, {}
+  function m:Draw(plan, mine, moment, moves)
+    local all, paths = {}, {}
+    for _, e in ipairs(#plan.enemies > 0 and plan.enemies or { { label = "Boss", x = 0, y = 0 } }) do
+      all[#all + 1] = { label = e.label, x = e.x, y = e.y, boss = true, friend = e.friend }
+    end
+    for _, s in ipairs(plan.spots) do
+      local p = Plan.Stand(s, moment)
+      all[#all + 1] = { label = s == mine and "You" or s.label, x = p.x, y = p.y, here = s == mine }
+      if p ~= s then paths[#paths + 1] = { s, p } end
+    end
+    for _, job in ipairs(plan.jobs) do
+      if moment and job.at and job.moment == moment then all[#all + 1] = { label = job.label, x = job.at.x, y = job.at.y, own = true } end
+    end
+    local seen = {}
+    for _, to in ipairs(moves or {}) do
+      if not seen[to.number] then
+        seen[to.number] = true
+        all[#all + 1] = { label = to.number, x = to.x, y = to.y, number = true }
+      end
+      if to.from then paths[#paths + 1] = { to.from, to } end
+    end
     local minX, maxX, minY, maxY = 0, 0, 0, 0
-    for _, list in ipairs({ plan.spots, plan.floor, plan.enemies }) do
+    for _, list in ipairs({ plan.spots, plan.floor, all }) do
       for _, s in ipairs(list) do
         minX, maxX = math.min(minX, s.x), math.max(maxX, s.x)
         minY, maxY = math.min(minY, s.y), math.max(maxY, s.y)
@@ -588,20 +610,31 @@ local function map(parent, width, height)
       end
     end
     for i = #plan.floor + 1, #self.lines do self.lines[i]:Hide() end
-    local all = {}
-    for _, e in ipairs(#plan.enemies > 0 and plan.enemies or { { label = "Boss", x = 0, y = 0 } }) do
-      all[#all + 1] = { label = e.label, x = e.x, y = e.y, boss = true, friend = e.friend }
+    if self.CreateLine then
+      for i, path in ipairs(paths) do
+        local line = self.paths[i]
+        if not line then
+          line = self:CreateLine(nil, "BORDER")
+          line:SetThickness(2)
+          line:SetColorTexture(1, 0.5, 0, 0.45)
+          self.paths[i] = line
+        end
+        local ax, ay = at(path[1])
+        local bx, by = at(path[2])
+        line:SetStartPoint("TOPLEFT", self, ax, ay)
+        line:SetEndPoint("TOPLEFT", self, bx, by)
+        line:Show()
+      end
     end
-    for _, s in ipairs(plan.spots) do all[#all + 1] = s end
+    for i = #paths + 1, #self.paths do self.paths[i]:Hide() end
     for i, s in ipairs(all) do
       local d = self.dots[i]
       if not d then
         d = { dot = self:CreateTexture(nil, "ARTWORK"), text = words(self, "GameFontHighlightSmall") }
         self.dots[i] = d
       end
-      local here = s == mine
-      local color = s.friend and { 0.3, 0.8, 0.45 } or s.boss and { 0.85, 0.25, 0.25 } or here and ORANGE or { 0.45, 0.48, 0.56 }
-      local size = s.boss and 18 or here and 16 or 10
+      local color = s.friend and { 0.3, 0.8, 0.45 } or s.boss and { 0.85, 0.25, 0.25 } or (s.here or s.own) and ORANGE or s.number and { 0.42, 0.21, 0 } or { 0.45, 0.48, 0.56 }
+      local size = s.boss and 18 or (s.here or s.number) and 16 or 10
       d.dot:SetSize(size, size)
       d.dot:SetColorTexture(color[1], color[2], color[3])
       d.dot:ClearAllPoints()
@@ -610,7 +643,9 @@ local function map(parent, width, height)
       -- A name goes away from the middle, and an enemy's to the side where
       -- nobody stands, so no name covers another dot.
       d.text:ClearAllPoints()
-      if s.boss then
+      if s.number then
+        d.text:SetPoint("CENTER", d.dot, "CENTER", 0, 0)
+      elseif s.boss then
         local right = false
         for _, p in ipairs(plan.spots) do
           local px, py = at(p)
@@ -622,7 +657,7 @@ local function map(parent, width, height)
       else
         d.text:SetPoint("TOP", d.dot, "BOTTOM", 0, -2)
       end
-      d.text:SetText(here and "You" or s.label)
+      d.text:SetText(tostring(s.label))
       d.dot:Show()
       d.text:Show()
     end
@@ -674,8 +709,18 @@ function UI:Build()
 
   f.map = map(f, 280, 250)
   f.map:SetPoint("TOPRIGHT", -18, -64)
+  -- A plan can move groups at a moment: one step for each of those.
+  f.before = button(f, "<", 28, false, function() self:Step(-1) end)
+  f.before:SetPoint("TOPLEFT", f.map, "BOTTOMLEFT", 0, -6)
+  f.next = button(f, ">", 28, false, function() self:Step(1) end)
+  f.next:SetPoint("TOPRIGHT", f.map, "BOTTOMRIGHT", 0, -6)
+  f.now = words(f, "GameFontHighlight")
+  f.now:SetPoint("TOPLEFT", f.map, "BOTTOMLEFT", 36, -13)
+  f.now:SetWidth(208)
+  f.now:SetWordWrap(false)
+  f.now:SetJustifyH("CENTER")
   f.mapNote = words(f, "GameFontDisableSmall")
-  f.mapNote:SetPoint("TOPLEFT", f.map, "BOTTOMLEFT", 0, -6)
+  f.mapNote:SetPoint("TOPLEFT", f.map, "BOTTOMLEFT", 0, -42)
   f.mapNote:SetWidth(280)
   f.mapNote:SetText("Places to start from. Move them on the website if your raid stands elsewhere.")
   f.rows, f.from = {}, 0
@@ -762,6 +807,24 @@ function UI:ShowPeople(seat, row)
   p:Show()
 end
 
+-- What the leader's map can show: the usual places, then every moment at which
+-- somebody stands elsewhere.
+function UI:Views()
+  local out = { false }
+  for _, moment in ipairs(self.plan.moments) do
+    local moved = next(moment.moves) ~= nil
+    for _, job in ipairs(self.plan.jobs) do moved = moved or job.at and job.moment == moment end
+    if moved then out[#out + 1] = moment end
+  end
+  return out
+end
+
+function UI:Step(by)
+  if not self.plan then return end
+  self.view = ((self.view or 1) - 1 + by) % #self:Views() + 1
+  self:Refresh()
+end
+
 function UI:Refresh()
   local f = self:Build()
   f.people:Hide()
@@ -769,7 +832,7 @@ function UI:Refresh()
   if not plan then
     f.title:SetText("Raid plan")
     f.sub:SetText("Make a plan on the website, copy it, and paste it below.")
-    f.map:Hide()
+    for _, part in ipairs({ f.map, f.before, f.next, f.now, f.mapNote }) do part:Hide() end
     for _, row in ipairs(f.rows) do row:Hide() end
     return
   end
@@ -778,9 +841,16 @@ function UI:Refresh()
   f.sub:SetText(#seats == 0 and "Nobody needs a job of their own for this boss. Everybody gets the places and the plan."
     or string.format("%d in the group. %d jobs need a name. Click a name to change it.", #self.raid, #seats))
   f.send.label:SetText(#seats == 0 and "Show everyone the plan" or self:Behind() and "Send the changes" or "Show everyone their job")
+  if self.viewed ~= plan then self.viewed, self.view = plan, 1 end
+  local views = self:Views()
+  local moment = views[self.view] or nil
   f.map:Show()
   -- Without the picture the list of names still works.
-  if not pcall(f.map.Draw, f.map, plan) then f.map:Hide() end
+  local drawn = pcall(f.map.Draw, f.map, plan, nil, moment)
+  f.map:SetShown(drawn)
+  f.mapNote:SetShown(drawn)
+  for _, part in ipairs({ f.before, f.next, f.now }) do part:SetShown(drawn and #views > 1) end
+  f.now:SetText(moment and moment.title or "The usual places")
   f.from = math.max(0, math.min(f.from, #seats - ROWS))
   f.more:SetText(#seats > ROWS and string.format("%d to %d of %d. Scroll for the rest.", f.from + 1, f.from + ROWS, #seats) or "")
   local shown = math.min(ROWS, #seats)
@@ -843,17 +913,29 @@ function UI:CardLines(plan, names, name)
   local jobs, class = Plan.JobsOf(plan, seat), select(2, UnitClass("player"))
   local role, known = Plan.RoleOf(nil, UnitGroupRolesAssigned and UnitGroupRolesAssigned("player"), class)
   local spot = Plan.PlaceOf(plan, seat, role, known)
-  for _, job in ipairs(jobs) do
-    lines[#lines + 1] = "|cffff8000" .. job.moment.title .. "|r  " .. job.label .. (job.hint ~= "" and ", " .. job.hint or "")
+  local moves, goes = Plan.Moves(plan, seat, role, known), {}
+  for _, to in ipairs(moves) do
+    local go = (to.spot and to.spot.label .. ": go" or "Go") .. " to " .. to.number .. " on the map, " .. Plan.Away(plan, to)
+    goes[to.moment] = goes[to.moment] and goes[to.moment] .. ". " .. go or go
   end
   if #jobs == 0 then
     lines[1] = spot and "No job of your own. Your place: " .. spot.label or "No job of your own. Stand with your group on the map."
+  end
+  for _, moment in ipairs(plan.moments) do
+    local head = "|cffff8000" .. moment.title .. "|r  "
+    for _, job in ipairs(jobs) do
+      if job.moment == moment then
+        lines[#lines + 1] = head .. job.label .. (job.hint ~= "" and ", " .. job.hint or "") .. (goes[moment] and ". " .. goes[moment] or "")
+        goes[moment] = nil
+      end
+    end
+    if goes[moment] then lines[#lines + 1] = head .. goes[moment] end
   end
   local own = #lines
   for _, moment in ipairs(plan.moments) do
     if moment.note ~= "" then lines[#lines + 1] = "|cff9aa0b0" .. moment.title .. "|r  " .. moment.note end
   end
-  return lines, seat, spot, own
+  return lines, seat, spot, own, moves
 end
 
 -- check: a card of its own for "/wowcoach plancheck", never the raider's real one.
@@ -880,13 +962,13 @@ function UI:ShowCard(plan, names, name, id, check, draft)
     self[key] = c
   end
   c.planId, c.draft = id or false, draft or false
-  local lines, seat, spot, own = self:CardLines(plan, names, name)
+  local lines, seat, spot, own, moves = self:CardLines(plan, names, name)
   c.boss:SetText(check and "Only a check, not your job" or plan.boss .. (draft and ". " .. draft or ""))
   -- An open job, or a seat somebody with another role took, has no fitting name.
   local role = Plan.RoleOf(nil, UnitGroupRolesAssigned and UnitGroupRolesAssigned("player"), select(2, UnitClass("player")))
   c.you:SetText(self:Say(name) .. (seat and not Plan.IsOpen(seat) and seat:sub(1, 1) == role and ", " .. Plan.SeatName(seat) or ""))
   -- Without the picture the words move up and stay readable.
-  local drawn = pcall(c.map.Draw, c.map, plan, spot)
+  local drawn = pcall(c.map.Draw, c.map, plan, spot, nil, moves)
   c.map:SetShown(drawn)
   c.jobs:ClearAllPoints()
   if drawn then c.jobs:SetPoint("TOPLEFT", c.map, "BOTTOMLEFT", 0, -10) else c.jobs:SetPoint("TOPLEFT", 18, -62) end
