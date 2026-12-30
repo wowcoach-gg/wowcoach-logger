@@ -11,9 +11,14 @@ local function fakeFrame()
     if k == "SetScript" then return function(self, name, fn) self.scripts[name] = fn end end
     if k == "RegisterEvent" then return function(self, e) self.events[e] = true end end
     if k == "UnregisterEvent" then return function(self, e) self.events[e] = nil end end
+    if k == "SetEnabled" then return function(self, value) self.enabled = value end end
+    if k == "SetHeight" then return function(self, value) self.height = value end end
+    if k == "GetHeight" then return function(self) return self.height end end
+    if k == "IsShown" then return function(self) return self.shown end end
     if k == "Show" then return function(self) self.shown = true end end
     if k == "Hide" then return function(self) self.shown = false end end
     if k == "SetText" then return function(self, v) self.text_ = v end end
+    if k == "GetStringWidth" then return function(self) return #self.text_ * 7 end end
     if k == "GetText" then return function(self) return self.text_ end end
     if k == "SetChecked" then return function(self, v) self.checked = v and true or false end end
     if k == "GetChecked" then return function(self) return self.checked end end
@@ -31,14 +36,22 @@ local function reset()
     logging = false, advanced = "0", inCombat = false, dead = false,
     place = { "", "none", 0, "", 0, 0, false, 0 },
     timers = {}, time = 0, starts = 0, errors = {}, chat = {}, popups = {}, frames = {}, cvarSets = 0,
+    calls = {}, refused = 0,
   }
   _G.WowCoachLoggerDB = nil
   _G.WowCoachLogger = nil
   _G.DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) table.insert(world.chat, m) end }
   _G.UIParent = fakeFrame()
   _G.CreateFrame = function() local f = fakeFrame(); table.insert(world.frames, f); return f end
+  -- Like the game: 5 calls per 10 seconds, questions included, then nil.
   _G.LoggingCombat = function(on)
+    local recent = {}
+    for _, at in ipairs(world.calls) do if world.time - at < 10 then table.insert(recent, at) end end
+    world.calls = recent
+    if #recent >= 5 then world.refused = world.refused + 1; return nil end
+    table.insert(recent, world.time)
     if on == nil then return world.logging end
+    if on == false and world.rejectStop then return world.logging end
     if on and not world.logging then
       world.starts = world.starts + 1
       world.advancedWhenStarted = world.advanced
@@ -80,10 +93,30 @@ local function reset()
   _G.StaticPopup_Hide = function() end
   _G.SlashCmdList = {}
   _G.Settings = nil
+  _G.WOW_PROJECT_MAINLINE, _G.WOW_PROJECT_ID, _G.GetDifficultyInfo, _G.LibStub, _G.issecretvalue = nil, nil, nil, nil, nil
   _G.InterfaceOptions_AddCategory = function() end
+  _G.OneForAllMinimapCollectorBar = nil
   _G.GameTooltip = nil
-  _G.Minimap = nil
+  _G.Enum, _G.C_InputInterfaceStyle, _G.InputUtil = nil, nil, nil
+  _G.GetMouseButtonClicked = nil
+  _G.debugstack = nil
+  _G.GetMinimapShape = nil
+  _G.IsShiftKeyDown = nil
+  _G.Minimap = setmetatable({
+    GetWidth = function() return 140 end, GetHeight = function() return 140 end,
+    GetCenter = function() return 500, 500 end, GetEffectiveScale = function() return 1 end,
+  }, { __index = fakeFrame() })
 end
+
+-- Runs fn as if it was called from the given stack (innermost line first).
+local OWN_LINES = "[Interface/AddOns/WowCoachLogger/Core.lua]:700: in function <...>\n[C]: in function 'LoggingCombat'\n"
+local function from(stack, fn)
+  _G.debugstack = function() return OWN_LINES .. stack end
+  fn()
+  _G.debugstack = nil
+end
+local VIGIL = "[Interface/AddOns/Vigil/Vigil.lua]:1443: in function <...>\n"
+local CHAT = "[Interface/AddOns/Blizzard_ChatFrameBase/Mainline/ChatFrame.lua]:5000: in function <...>\n"
 
 -- Moves the clock one second at a time, firing timers and tickers when due.
 local function advance(seconds)
@@ -118,7 +151,7 @@ local function load(saved, setup, keepLogging, charSaved)
   _G.WowCoachLoggerDB = saved
   _G.WowCoachLoggerCharDB = charSaved
   local ns = {}
-  for _, file in ipairs({ "Core.lua", "Options.lua", "Minimap.lua" }) do
+  for _, file in ipairs({ "Core.lua", "Options.lua" }) do
     local chunk = assert(loadfile(ADDON_DIR .. file))
     chunk("WowCoachLogger", ns)
   end
@@ -188,17 +221,39 @@ test("stops after the delay once the player leaves, with a one-line recap", func
   assert(world.logging, "still on before 120 s")
   advance(1)
   assert(not world.logging, "off after 120 s")
-  assert(chatHas("you left, so recording stopped. The Deadmines, 30 min, 1 boss kill, 1 wipe, you died once. Upload"), "recap")
+  assert(chatHas("you left, so recording stopped. The Deadmines, 30 min, 1 boss kill, 1 wipe, you died once."), "recap")
 end)
 
-test("the upload hint shows on the first three runs only", function()
+test("Wetlands exit: a second zone change does not reset the two-minute timer", function()
+  local WCL = load({ indicator = true })
+  enter("party", "Excavation Site: Wetlands", 2998)
+  WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(1611)
+  leave()
+  WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(97)
+  world.place[1] = "Stranglethorn Vale"
+  WCL.fire("ZONE_CHANGED_NEW_AREA")
+  advance(7)
+  assert(world.logging and WCL.stopPending)
+  assert(chatHas("recording will stop in 2:00"))
+  assert(WCL:StatusText():find("Stops in 0:16", 1, true))
+  WCL:UpdateIndicatorText()
+  assert(WCL.indicator.text.text_:find("0:16", 1, true))
+  advance(15)
+  assert(world.logging)
+  advance(1)
+  assert(not world.logging and not WCL.stopPending)
+end)
+
+test("recaps stay free of upload prompts", function()
   local WCL = load()
   for i = 1, 4 do
     enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
     advance(600)
     leave(); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(120)
   end
-  assert(countChat("Upload the log") == 3, "hint count " .. countChat("Upload the log"))
+  assert(not chatHas("Upload") and not chatHas("wowcoach.gg"))
   assert(countChat("The Deadmines, 10 min, you didn't die") == 4)
 end)
 
@@ -478,13 +533,12 @@ end)
 test("bad saved values fall back to defaults", function()
   local nan = 0 / 0
   local WCL = load({ mode = "always", stopDelay = nan, dungeons = "yes", state = "x",
-    indicatorPoint = { "NOWHERE", "TOP", 1, 2 }, hintsShown = -1 })
+    indicatorPoint = { "NOWHERE", "TOP", 1, 2 } })
   assert(WCL.db.mode == "auto")
   assert(WCL.db.stopDelay == 120)
   assert(WCL.db.dungeons == true)
   assert(type(WCL.state) == "table")
   assert(WCL.db.indicatorPoint == nil)
-  assert(WCL.db.hintsShown == 0)
   local WCL2 = load({ state = { run = 1 } }, nil, false, { run = { key = 5 }, declined = { key = "x" }, manualOff = "y", outsideAliveAt = "z" })
   assert(WCL2.state.run == nil and WCL2.state.declined == nil and WCL2.state.manualOff == nil and WCL2.state.outsideAliveAt == nil)
   assert(WCL2.db.state == nil, "no per-visit state in the account-wide table")
@@ -526,7 +580,7 @@ test("slash mode and status work", function()
   SlashCmdList.WOWCOACHLOGGER("mode ask")
   assert(WCL.db.mode == "ask")
   SlashCmdList.WOWCOACHLOGGER("status")
-  assert(chatHas("Not recording"))
+  assert(chatHas("Idle. This location isn't selected."))
   SlashCmdList.WOWCOACHLOGGER("mode nonsense")
   assert(WCL.db.mode == "ask")
 end)
@@ -553,7 +607,7 @@ test("reload inside keeps ownership so it still stops on leaving", function()
 end)
 
 test("badge shows elapsed time while recording", function()
-  local WCL = load()
+  local WCL = load({ indicator = true })
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
   advance(754)
   WCL:UpdateIndicator()
@@ -664,6 +718,7 @@ end)
 test("a log turned off behind the hook's back counts as the player's choice", function()
   local WCL = load()
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(5)
   world.logging = false               -- e.g. a namespaced API the hook didn't see
   WCL.fire("ZONE_CHANGED_NEW_AREA")
   assert(not world.logging, "not restarted")
@@ -712,7 +767,7 @@ test("chat messages off still prints the recap when the recap is on", function()
 end)
 
 test("the player's own log shows elapsed time on the badge", function()
-  local WCL = load()
+  local WCL = load({ indicator = true })
   leave(); WCL.fire("PLAYER_ENTERING_WORLD")
   LoggingCombat(true)
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
@@ -747,22 +802,17 @@ test("welcome counts as shown only once it really showed", function()
   assert(#popups("WOWCOACH_LOGGER_WELCOME") == 1)
 end)
 
--- A minimap 140 wide around the point 500, 400 of the screen.
-local function withMinimap()
-  _G.Minimap = fakeFrame()
-  Minimap.GetWidth = function() return 140 end
-  Minimap.GetCenter = function() return 500, 400 end
-  Minimap.GetEffectiveScale = function() return 2 end
-  Minimap.HookScript = function(self, name, fn) self.scripts[name] = fn end
-end
-
 test("the minimap button opens the plan on a click and the options on a right-click", function()
-  local WCL, ns = load(nil, withMinimap)
-  local b, plan = WCL.minimapButton, 0
+  local WCL, ns = load()
+  local b, plan = WCL.minimapDot, 0
   assert(b.shown)
-  ns.PlanUI = { Click = function() plan = plan + 1 end, ClickText = function() return "raid plan" end }
+  ns.PlanUI = { Click = function() plan = plan + 1 end, Command = function() return false end, ClickText = function() return "raid plan" end }
   b.scripts.OnClick(b, "LeftButton"); assert(plan == 1 and #world.chat == 0)
   b.scripts.OnClick(b, "RightButton"); assert(plan == 1 and chatHas("status | start"))
+  _G.IsShiftKeyDown = function() return true end
+  b.scripts.OnClick(b, "LeftButton"); assert(plan == 1 and world.logging, "Shift-click records")
+  b.scripts.OnClick(b, "LeftButton"); assert(plan == 1 and not world.logging, "and stops")
+  _G.IsShiftKeyDown = nil
   -- The same in the game's own addon menu, also if it doesn't say which button.
   world.chat = {}
   WowCoachLogger_OnCompartmentClick("WowCoachLogger", "LeftButton"); assert(plan == 2)
@@ -770,34 +820,558 @@ test("the minimap button opens the plan on a click and the options on a right-cl
   WowCoachLogger_OnCompartmentClick("WowCoachLogger", "RightButton"); assert(plan == 3 and chatHas("status | start"))
   local lines = {}
   _G.GameTooltip = fakeFrame(); GameTooltip.AddLine = function(_, text) table.insert(lines, text) end
-  b.scripts.OnEnter(b); assert(table.concat(lines, "|") == "WowCoach|Click: raid plan|Right-click: options. Drag to move.", table.concat(lines, "|"))
-  WowCoachLogger_OnCompartmentEnter("WowCoachLogger", b); assert(lines[6] == "Right-click: options", lines[6])
+  b.scripts.OnEnter(b); assert(table.concat(lines, "|"):find("Click: raid plan|Shift-click to start or stop recording. Right-click for options.", 1, true), table.concat(lines, "|"))
+  WowCoachLogger_OnCompartmentEnter("WowCoachLogger", b); assert(lines[#lines] == "Right-click: options", lines[#lines])
   WowCoachLogger_OnCompartmentLeave(); assert(not GameTooltip.shown)
 end)
 
-test("the minimap button can be dragged around the edge, stays there and can be hidden", function()
-  local WCL = load(nil, withMinimap)
-  local b = WCL.minimapButton
-  local function at(x, y) return math.abs(b.point[4] - x) < 0.5 and math.abs(b.point[5] - y) < 0.5 end
-  _G.GetCursorPosition = function() return 1000, 1400 end  -- straight above, twice as big as the minimap counts
-  b.scripts.OnDragStart(b); b.scripts.OnUpdate(b); assert(at(0, 76), b.point[4] .. " " .. b.point[5]); assert(WCL.db.minimapAngle == 90)
-  _G.GetCursorPosition = function() return 1000, 100 end
-  b.scripts.OnUpdate(b); assert(at(0, -76)); assert(WCL.db.minimapAngle == 270)
-  b.scripts.OnDragStop(b); assert(not b.scripts.OnUpdate)
-  local saved = WCL.db
-  WCL = load(saved, withMinimap); b = WCL.minimapButton; assert(at(0, -76) and b.shown)
-  Minimap.GetWidth = function() return 200 end
-  Minimap.scripts.OnSizeChanged(); assert(at(0, -106))
-  WCL.db.minimap = false; WCL:Notify(); assert(not b.shown)
-  WCL = load(WCL.db, withMinimap); assert(not WCL.minimapButton.shown)
-  WCL.db.minimap = true; WCL:Notify(); assert(WCL.minimapButton.shown)
-  for _, broken in ipairs({ "left", -1, 361, 0 / 0, 1 / 0 }) do assert(load({ minimapAngle = broken }, withMinimap).db.minimapAngle == 200) end
+test("a game without a minimap still loads, and a click never fails without the plan window", function()
+  local WCL = load(nil, function() _G.Minimap = nil end)
+  assert(not WCL.minimapDot)
+  WowCoachLogger_OnCompartmentClick("WowCoachLogger", "LeftButton"); assert(chatHas("status | start"))
 end)
 
-test("a game without a minimap still loads, and a click never fails without the plan window", function()
+local function off() LoggingCombat(false) end
+local function on() LoggingCombat(true) end
+local function deadmines(saved)
+  local WCL = load(saved)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  return WCL
+end
+
+test("another addon stops our log: back on once, same run, then left alone", function()
+  local WCL = deadmines()
+  WCL.fire("ENCOUNTER_END", 1, "Boss", 1, 5, 1)
+  from(VIGIL, off)
+  assert(not world.logging, "not inside their call")
+  WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(not world.logging, "an event doesn't jump the wait")
+  advance(1)
+  assert(world.logging and WCL.state.startedByUs, "back on, ours")
+  assert(WCL.state.run.kills == 1, "same run")
+  assert(countChat("Vigil turned combat logging off, so WowCoach turned it back on") == 1)
+  advance(15)
+  from(VIGIL, off)
+  advance(60); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(not world.logging, "no fight")
+  assert(countChat("so WowCoach is leaving it off here") == 1)
+  enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(world.logging)
+  advance(15)
+  from(VIGIL, off); advance(1)
+  assert(world.logging, "one more try in a new instance")
+end)
+
+test("another addon's own log ending mid-dungeon is taken over", function()
   local WCL = load()
-  assert(not WCL.minimapButton)
-  WowCoachLogger_OnCompartmentClick("WowCoachLogger", "LeftButton"); assert(chatHas("status | start"))
+  enter("party", "The Deadmines", 36)
+  from(VIGIL, on)
+  WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(not WCL.state.startedByUs)
+  assert(WCL:StatusText() == "Recording (Vigil turned it on).", WCL:StatusText())
+  advance(15)
+  from(VIGIL, off); advance(1)
+  assert(world.logging and WCL.state.startedByUs)
+  assert(chatHas("turned it back on"))
+end)
+
+test("another addon stopping the log as we leave is not undone", function()
+  local WCL = deadmines()
+  from(VIGIL, off)
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(60)
+  assert(not world.logging)
+  assert(world.starts == 1)
+end)
+
+test("the player's stop is never undone: /combatlog, another addon's command or button", function()
+  for _, case in ipairs({ { CHAT }, { VIGIL .. CHAT }, { VIGIL, "LeftButton" } }) do
+    local WCL = deadmines()
+    if case[2] then _G.GetMouseButtonClicked = function() return case[2] end end
+    from(case[1], off)
+    advance(60); WCL.fire("ZONE_CHANGED_NEW_AREA")
+    assert(not world.logging and world.starts == 1)
+    assert(chatHas("/wowcoach start"))
+  end
+end)
+
+test("/wowcoach stop holds even if another addon then toggles logging", function()
+  local WCL = deadmines()
+  SlashCmdList.WOWCOACHLOGGER("stop")
+  advance(15)
+  from(VIGIL, on); from(VIGIL, off)
+  advance(60); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(not world.logging)
+end)
+
+test("/wowcoach stop during the wait cancels turning it back on", function()
+  local WCL = deadmines()
+  from(VIGIL, off)
+  SlashCmdList.WOWCOACHLOGGER("stop")
+  advance(60); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(not world.logging)
+end)
+
+test("hover countdown refreshes without polling the combat log or interrupting drag", function()
+  local WCL = load()
+  enter("party", "The Deadmines", 36)
+  WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(30)
+  leave()
+  WCL.fire("ZONE_CHANGED_NEW_AREA")
+  local dot = WCL.minimapDot
+  _G.GetCursorPosition = function() return 500, 600 end
+  local tip = fakeFrame()
+  GameTooltip = tip
+  tip.IsOwned = function(_, owner) return owner == dot end
+  local lines = {}
+  tip.AddLine = function(_, text) lines[text] = true end
+  dot.scripts.OnEnter(dot)
+  local calls = #world.calls
+  advance(1)
+  dot.scripts.OnUpdate(dot, 1)
+  assert(lines["Recording. Stops in 1:59."])
+  assert(#world.calls == calls)
+  dot.scripts.OnDragStart(dot)
+  dot.scripts.OnLeave(dot)
+  assert(dot.scripts.OnUpdate)
+  dot.scripts.OnDragStop(dot)
+  assert(not dot.scripts.OnUpdate)
+end)
+
+test("the player's own log ending in a chosen place is said, even with chat off", function()
+  local WCL = load({ chat = false })
+  enter("party", "The Deadmines", 36)
+  from(CHAT, on); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(WCL:StatusText() == "Recording (you turned it on).")
+  off()
+  assert(countChat("logging was turned off by you or another addon") == 1)
+end)
+
+test("minimap dot: grey outside, red while recording, amber when it should be", function()
+  local WCL = load()
+  local dot = WCL.minimapDot
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(dot.shown and dot.state == "idle")
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(dot.state == "recording")
+  off()
+  assert(dot.state == "missing")
+  advance(15)
+  _G.IsShiftKeyDown = function() return true end
+  dot.scripts.OnClick(dot, "LeftButton")
+  assert(world.logging and dot.state == "recording", "click starts")
+  dot.scripts.OnClick(dot, "LeftButton")
+  assert(not world.logging and dot.state == "missing", "click stops")
+  SlashCmdList.WOWCOACHLOGGER("mode off")
+  assert(dot.state == "idle", "nothing expected with automatic recording off")
+  WCL.db.minimap = false; WCL:Notify()
+  assert(not dot.shown)
+end)
+
+test("minimap dot drags, remembers its angle and survives a missing minimap", function()
+  local WCL = load({ minimapAngle = 0 / 0 })
+  assert(WCL.db.minimapAngle == 160)
+  local dot = WCL.minimapDot
+  _G.GetCursorPosition = function() return 500, 600 end
+  dot.scripts.OnDragStart(dot); dot.scripts.OnUpdate(dot); dot.scripts.OnDragStop(dot)
+  assert(WCL.db.minimapAngle == 90 and dot.scripts.OnUpdate == nil)
+  local WCL2 = load(nil, function() _G.Minimap = nil end)
+  assert(WCL2.minimapDot == nil and not chatHas("could not"))
+  WCL2:Notify(); WCL2:PlaceMinimapDot()
+end)
+
+-- The controller interface: any popup or window we open gets us blocked.
+local function controller()
+  _G.Enum = { InputDeviceInterfaceType = { Gamepad = 1 } }
+  _G.C_InputInterfaceStyle = { GetCurrentStyle = function() return 1 end }
+  _G.Settings = {
+    RegisterCanvasLayoutCategory = function() return { ID = 7 } end,
+    RegisterAddOnCategory = function() end,
+    OpenToCategory = function() world.settingsOpened = true end,
+  }
+end
+
+test("controller interface: the welcome is a chat line, shown once", function()
+  local WCL = load(nil, controller)
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(10)
+  WCL.fire("PLAYER_ENTERING_WORLD"); advance(10)
+  assert(#world.popups == 0)
+  assert(countChat("WowCoach Logger is ready") == 1 and WCL.db.welcomed)
+end)
+
+test("controller interface: ask mode asks in chat, once per visit", function()
+  local WCL = load({ mode = "ask" }, controller)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD"); advance(5)
+  WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(#world.popups == 0 and not world.logging)
+  assert(countChat("record The Deadmines?") == 1)
+  assert(WCL.minimapDot.state == "missing")
+  _G.IsShiftKeyDown = function() return true end
+  WCL.minimapDot.scripts.OnClick(WCL.minimapDot, "LeftButton")
+  assert(world.logging)
+end)
+
+test("controller interface: options are never opened from our code", function()
+  local WCL = load(nil, controller)
+  SlashCmdList.WOWCOACHLOGGER("")
+  WCL.minimapDot.scripts.OnClick(WCL.minimapDot, "RightButton")
+  WowCoachLogger_OnCompartmentClick()
+  assert(not world.settingsOpened)
+  assert(countChat("Options > AddOns > WowCoach Logger") == 3)
+  _G.C_InputInterfaceStyle.GetCurrentStyle = function() return 0 end
+  SlashCmdList.WOWCOACHLOGGER("")
+  assert(world.settingsOpened, "mouse and keyboard still opens them")
+end)
+
+-- Uses up the game's limit, as a busy addon would.
+local function useUpLimit() while LoggingCombat() ~= nil do end end
+
+test("one click on the dot starts a log without hitting the game's limit", function()
+  local WCL = load()
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD")
+  local dot = WCL.minimapDot
+  dot.scripts.OnEnter(dot)
+  _G.IsShiftKeyDown = function() return true end
+  dot.scripts.OnClick(dot, "LeftButton")
+  assert(world.logging and dot.state == "recording")
+  assert(world.refused == 0 and #world.calls <= 3, "calls " .. #world.calls)
+  assert(not chatHas("could not turn"))
+end)
+
+test("a busy event stretch inside a dungeon stays under the limit", function()
+  local WCL = deadmines()
+  for _ = 1, 60 do
+    advance(1); WCL.fire("ZONE_CHANGED_NEW_AREA"); WCL.fire("UPDATE_INSTANCE_INFO"); WCL:Notify()
+  end
+  assert(world.refused == 0 and world.logging and WCL.state.startedByUs)
+end)
+
+test("over the limit on entering: starts a little later and still owns the log", function()
+  local WCL = load()
+  advance(20); useUpLimit()
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(not world.logging)
+  assert(countChat("Trying again in") == 1)
+  WCL.fire("ZONE_CHANGED_NEW_AREA")
+  advance(12)
+  assert(world.logging and WCL.state.startedByUs)
+  leave(); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(125)
+  assert(not world.logging, "and it stops after leaving")
+end)
+
+test("over the limit while a log runs: unknown is not off", function()
+  local WCL = deadmines()
+  advance(20); useUpLimit()
+  WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(WCL:IsLogging() and WCL.state.startedByUs and WCL.minimapDot.state == "recording")
+  assert(not chatHas("turned off"))
+end)
+
+test("a rejected automatic stop keeps the run until a confirmed stop", function()
+  local WCL = deadmines()
+  advance(600); leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  world.rejectStop = true
+  advance(120)
+  assert(world.logging and WCL.state.startedByUs and WCL.state.run)
+  assert(chatHas("still recording") and not chatHas("recording stopped"))
+  world.rejectStop = false
+  SlashCmdList.WOWCOACHLOGGER("stop")
+  assert(not world.logging and countChat("The Deadmines, 10 min") == 1)
+end)
+
+test("a rejected manual stop does not mark the instance as skipped", function()
+  local WCL = deadmines()
+  advance(30)
+  world.rejectStop = true
+  SlashCmdList.WOWCOACHLOGGER("stop")
+  assert(world.logging and WCL.state.startedByUs and not WCL.state.manualOff)
+  assert(not chatHas("stays off") and chatHas("still recording"))
+end)
+
+test("over the limit when it's time to stop: stops a little later", function()
+  local WCL = deadmines()
+  advance(600); leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  advance(119); useUpLimit(); advance(1)
+  assert(world.logging)
+  advance(12)
+  assert(not world.logging and not WCL.state.startedByUs)
+  assert(countChat("you left, so recording stopped. The Deadmines, 10 min") == 1)
+end)
+
+test("over the limit: a start by hand in the open world waits, and stop cancels it", function()
+  local WCL = load()
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(20)
+  useUpLimit()
+  SlashCmdList.WOWCOACHLOGGER("start")
+  advance(12)
+  assert(world.logging and not WCL.state.startedByUs, "the player's log")
+  SlashCmdList.WOWCOACHLOGGER("stop"); advance(20); useUpLimit()
+  SlashCmdList.WOWCOACHLOGGER("start"); SlashCmdList.WOWCOACHLOGGER("stop")
+  advance(30)
+  assert(not world.logging)
+end)
+
+test("over the limit when stopping by hand: stops later and stays off", function()
+  local WCL = deadmines()
+  advance(20); useUpLimit()
+  SlashCmdList.WOWCOACHLOGGER("stop")
+  advance(12); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(20)
+  assert(not world.logging)
+end)
+
+test("another addon's refused call doesn't cost us our log", function()
+  local WCL = deadmines()
+  advance(20); useUpLimit()
+  from(VIGIL, off)
+  advance(30); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(world.logging and WCL.state.startedByUs and world.starts == 1)
+end)
+
+test("the badge is off unless chosen", function()
+  local WCL = deadmines()
+  assert(world.logging and not WCL.indicator.shown)
+end)
+
+test("Retail: modern settings, Mythic+ only and a single raid difficulty", function()
+  local opened
+  local WCL = load({ dungeons = false, raids = false }, function()
+    WOW_PROJECT_MAINLINE, WOW_PROJECT_ID = 1, 1
+    GetDifficultyInfo = function(id)
+      if id == 8 then return "Mythic Keystone", "party" end
+      if id == 16 then return "Mythic", "raid" end
+    end
+    C_CVar = { GetCVar = GetCVar, SetCVar = SetCVar }
+    Settings = {
+      RegisterCanvasLayoutCategory = function() return { GetID = function() return 123 end } end,
+      RegisterAddOnCategory = function() end,
+      OpenToCategory = function(id) opened = id end,
+    }
+  end)
+  WCL:OpenOptions()
+  assert(opened == 123)
+  WCL:SetRule("party:difficulty:8", "auto")
+  WCL:SetRule("raid:difficulty:16", "ask")
+  enter("party", "Dungeon", 123)
+  WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(not world.logging)
+  world.place[3], world.place[4] = 8, "Mythic Keystone"
+  WCL.fire("CHALLENGE_MODE_START")
+  assert(world.logging and world.advanced == "1")
+  advance(30); leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(120)
+  assert(not world.logging)
+  enter("raid", "Raid", 456)
+  world.place[3], world.place[4] = 16, "Mythic"
+  WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(WCL.askingKey and not world.logging)
+end)
+
+test("Forever: specific rules override instance then difficulty, manual mode wins", function()
+  local WCL = load({mode = "off"}, function()
+    WOW_PROJECT_MAINLINE, WOW_PROJECT_ID = 1, 18
+    GetDifficultyInfo = function() error("Retail only") end
+  end)
+  enter("party", "Excavation Site: Wetlands", 2998)
+  WCL.fire("PLAYER_ENTERING_WORLD")
+  WCL:SetRule("party:difficulty:1", "auto")
+  WCL:SetRule("party:2998", "off")
+  WCL:SetRule("party:2998/1", "ask")
+  assert(not world.logging and not WCL.askingKey)
+  WCL:Slash("mode auto")
+  assert(WCL.askingKey)
+  WCL:SetRule("party:2998/1", nil)
+  assert(not WCL.askingKey and not world.logging)
+  WCL:SetRule("party:2998", nil)
+  assert(world.logging)
+end)
+
+test("ready check warns once, respects explicit declines and disabled reminders", function()
+  local WCL = load({ mode = "ask" })
+  enter("raid", "Raid", 123); WCL.fire("PLAYER_ENTERING_WORLD")
+  WCL.fire("READY_CHECK"); WCL.fire("READY_CHECK")
+  assert(countChat("ready check:") == 1)
+  WCL:AnswerAsk({key = WCL.askingKey}, false)
+  advance(31); WCL.fire("READY_CHECK")
+  assert(countChat("ready check:") == 1)
+  WCL.db.readyReminder = false
+  WCL.state.declined = nil
+  WCL.fire("READY_CHECK")
+  assert(countChat("ready check:") == 1)
+end)
+
+test("broker display reflects recording, leaving and stopping", function()
+  local broker
+  local WCL = load(nil, function()
+    LibStub = function() return {NewDataObject = function(_, _, obj) broker = obj; return obj end} end
+  end)
+  WCL.fire("PLAYER_LOGIN")
+  assert(broker.text == "Off")
+  enter("party", "Dungeon", 1); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(broker.text == "REC")
+  advance(60); leave(); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(broker.text == "Stopping")
+  advance(120); assert(broker.text == "Off")
+end)
+
+test("a refused exit stop retries once and respects a return to the dungeon", function()
+  for _, back in ipairs({false, true}) do
+    local WCL = deadmines()
+    advance(180); leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+    world.rejectStop = true; advance(120)
+    world.rejectStop = false
+    if back then enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD") end
+    advance(12)
+    assert(world.logging == back)
+  end
+end)
+
+test("restricted encounter outcome is skipped without breaking recording", function()
+  local WCL = deadmines()
+  issecretvalue = function() return true end
+  WCL.fire("ENCOUNTER_END", 1, "Boss", 1, 5, 1)
+  assert(world.logging and WCL.state.run.kills == 0 and WCL.state.run.wipes == 0)
+end)
+
+test("exit prompt hands the log to the player without changing future defaults", function()
+  local WCL = load({askToKeep = true})
+  enter("party", "Dungeon", 1); WCL.fire("PLAYER_ENTERING_WORLD")
+  advance(90); leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  local data = popups("WOWCOACH_LOGGER_KEEP")[1].data
+  StaticPopupDialogs.WOWCOACH_LOGGER_KEEP.OnAccept(nil, data)
+  advance(130)
+  assert(world.logging and not WCL.state.startedByUs and not WCL.stopPending)
+  assert(WCL.db.stopDelay == 120 and WCL.db.stopWhen == "leave")
+  WCL:Slash("stop")
+  assert(not world.logging)
+end)
+
+test("an old keep prompt cannot affect another countdown", function()
+  local WCL = deadmines()
+  advance(80); leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  local old = WCL.stopToken
+  enter("party", "The Deadmines", 36); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  WCL:KeepRecording(old)
+  advance(120)
+  assert(not world.logging)
+end)
+
+test("settings search and buttons target only the matching rule", function()
+  local WCL = load({visited = { ["party:1"] = "First", ["raid:2"] = "Second" }})
+  WCL.optionsPanel:Show()
+  WCL:RefreshOptions()
+  for _, f in ipairs(world.frames) do
+    if f.scripts.OnTextChanged then f:SetText("seCond"); f.scripts.OnTextChanged(f) end
+  end
+  for _, f in ipairs(world.frames) do
+    if f.shown and f:GetText() == "Ask" then f.scripts.OnClick(f); break end
+  end
+  assert(WCL.db.rules["raid:2"] == "ask" and not WCL.db.rules["party:1"])
+end)
+
+local function findControl(field, value)
+  for _, f in ipairs(world.frames) do
+    if rawget(f, field) == value then return f end
+  end
+  error("missing control " .. tostring(value))
+end
+
+test("tabs switch, empty rules hide search, one page hides pagination", function()
+  local WCL = load()
+  assert(WCL:StatusText() == "Idle. Waiting for a dungeon or raid.")
+  WCL.optionsPanel:Show()
+  WCL:RefreshOptions()
+  local search
+  for _, f in ipairs(world.frames) do if f.scripts.OnTextChanged then search = f end end
+  local rules = findControl("caption", "Instance Rules")
+  local back = findControl("text_", "Back")
+  rules.scripts.OnClick()
+  assert(rules:GetText():find("ffffd25c") and not search.shown and not back.shown)
+  WCL.db.visited["party:1"] = "One"
+  WCL:RefreshOptions()
+  assert(search.shown and not back.shown)
+  for n = 2, 5 do WCL.db.visited["party:" .. n] = tostring(n) end
+  WCL:RefreshOptions()
+  assert(back.shown and not back.enabled)
+  findControl("text_", "Next").scripts.OnClick()
+  assert(back.enabled)
+  findControl("caption", "Display").scripts.OnClick()
+  assert(rules:GetText() == "Instance Rules")
+  findControl("caption", "Recording").scripts.OnClick()
+  assert(WCL.db.stopDelay == 120)
+end)
+
+test("manual stop disables delay and prompt without erasing preferences", function()
+  local WCL = load({askToKeep = true})
+  WCL.optionsPanel:Show()
+  WCL:RefreshOptions()
+  local delay = findControl("value", 120)
+  local prompt
+  for _, f in ipairs(world.frames) do
+    if rawget(f, "label") and f.label:GetText():find("Ask if") then prompt = f end
+  end
+  assert(delay.enabled and prompt.enabled)
+  findControl("value", "never").scripts.OnClick()
+  assert(not delay.enabled and not prompt.enabled and WCL.db.askToKeep)
+  findControl("value", "leave").scripts.OnClick()
+  assert(delay.enabled and prompt.enabled and delay.checked)
+  findControl("value", 0).scripts.OnClick()
+  assert(not prompt.enabled and WCL.db.askToKeep)
+end)
+
+test("OneForAll restore hint is only shown when it owns the button", function()
+  local WCL = load()
+  OneForAllMinimapCollectorBar = fakeFrame()
+  GameTooltip = fakeFrame()
+  local count = 0
+  GameTooltip.AddLine = function(_, line)
+    if line:find("Shift + Alt", 1, true) then count = count + 1 end
+  end
+  WCL.minimapDot.GetParent = function() return Minimap end
+  WCL:ShowDotTooltip()
+  assert(count == 0)
+  WCL.minimapDot.GetParent = function() return OneForAllMinimapCollectorBar end
+  WCL:ShowDotTooltip()
+  assert(count == 1 and not world.logging)
+end)
+
+-- Everything the game loads, in the order of the .toc, with the real plan window.
+test("the whole addon: a click opens the plan window, a pasted plan is read and kept, recording goes on", function()
+  local kept = { "UnitName", "UnitClass", "GetBuildInfo", "GetCursorPosition", "WowCoachPlanDB", "UISpecialFrames" }
+  local before = {}
+  for _, key in ipairs(kept) do before[key] = _G[key] end
+  local WCL, ns = load()
+  _G.UnitName = function() return "Test", "Player" end
+  _G.UnitClass = function() return "Warrior", "WARRIOR" end
+  _G.GetBuildInfo = function() return "1.60.1", "1", "", 16001 end
+  _G.WowCoachPlanDB, _G.UISpecialFrames = nil, {}
+  local files = {}
+  for line in io.lines(ADDON_DIR .. "WowCoachLogger.toc") do
+    local file = line:match("^([%w]+%.lua)%s*$")
+    if file then files[#files + 1] = file end
+  end
+  assert(table.concat(files, " ") == "Core.lua Options.lua Plan.lua PlanWindow.lua", table.concat(files, " "))
+  for i = 3, #files do assert(loadfile(ADDON_DIR .. files[i]))("WowCoachLogger", ns) end
+
+  local dot = WCL.minimapDot
+  dot.scripts.OnClick(dot, "LeftButton")
+  local main = ns.PlanUI.main
+  assert(main and main.shown, "a click opens the plan: " .. table.concat(world.chat, " / "))
+  local text = "WC1~1~1~Test Boss~1.1.1.1~Boss,0,0,E;Tank,0,8,T;Group,0,-14,HMR~-30,-30;30,-30;30,30;-30,30~Pull,0:00,,;Move,1:00,Go left,,3:-14:5~1,T1,2,Hold the boss,,T"
+  text = text .. "~" .. ns.Plan.Check(text)
+  main.paste:SetText((text:gsub("Hold", "Hald"))); main.paste.scripts.OnTextChanged(main.paste)
+  assert(not ns.PlanUI.plan, "a damaged plan is refused")
+  main.paste:SetText(text); main.paste.scripts.OnTextChanged(main.paste)
+  assert(ns.PlanUI.plan and ns.PlanUI.plan.boss == "Test Boss" and WowCoachPlanDB.text == text)
+  dot.scripts.OnClick(dot, "LeftButton")
+  assert(not main.shown, "a second click closes it")
+  assert(not world.logging)
+  _G.IsShiftKeyDown = function() return true end
+  dot.scripts.OnClick(dot, "LeftButton")
+  assert(world.logging and dot.state == "recording" and not main.shown, "Shift-click only records")
+  SlashCmdList.WOWCOACHLOGGER("stop")
+  assert(not world.logging, "the other commands still arrive")
+  for _, key in ipairs(kept) do _G[key] = before[key] end
 end)
 
 local failed = 0

@@ -1,34 +1,66 @@
-# WowCoach Logger
+**Automatic combat logging for WoW Retail and WoW Forever.** Enter a dungeon or raid and recording starts. Leave and a **two-minute countdown** begins. Step back inside before it ends to keep the same log. You can release and run back to your body without splitting the recording.
 
-**Never forget /combatlog again.** WowCoach Logger turns your combat log on when you walk into a dungeon or raid and turns it off a couple of minutes after you leave. No typing, no lost runs, no giant log files from a week of questing.
+WoW writes the files to your local `Logs` folder. WowCoach Logger never reads or uploads them. No account or companion app is required.
 
-## Why this one
+## See what’s recording
 
-- **It records only where you want.** Dungeons and raids out of the box. Battlegrounds, arenas, scenarios or the open world with one click.
-- **It keeps your run in one log.** Dying, a corpse run, or stepping outside for a couple of minutes doesn't stop the log.
-- **It respects your choices.** A log you start with /combatlog is yours: the addon never stops it. If you stop a log, it stays off in that instance through wipes and reloads, and the addon tells you so when you come back. A fresh run later records as normal.
-- **It fixes the setting everyone forgets.** Advanced Combat Logging adds health and positions, and without it a log can't be fully analyzed. The addon turns it on before it starts a log, or just reminds you if you'd rather do it yourself. (If it has to turn the setting on after a fight already started, it restarts the log once so the new one has full detail.)
-- **It tells you what you recorded.** When a run ends you get one chat line: the instance, how long you were inside, boss kills, wipes and how many times you died.
-- **You always know it's on.** A small badge shows REC and how long the log has been running. Move it, lock it (clicks pass through), or hide it.
-- **It warns you about runaway logs.** If a log has been running for over an hour outside the places you chose, it tells you once, so you don't end up with a huge file.
-- **Prefer to decide each time?** Switch to "ask me" and you get a yes or no when you zone in. Escape means "not now".
-- **Your alts have their own memory.** Stopping a log on one character never blocks recording on another.
+Hover over the minimap icon to see the timer. Click for the raid plan or your own job, Shift-click to start or stop recording, right-click for settings, or drag the icon to move it.
 
-## Options
+- **Red** means recording. After you leave, the tooltip shows how much time is left.
+- **Amber** means you’re in a zone you selected for recording, but the log is off. Shift-click the icon to start recording.
+- **Grey** means idle.
 
-Click the **WowCoach button at the minimap** for the raid plan or your own job, and right-click it for the options. You can drag it along the edge or switch it off. Or type **/wowcoach**, or find **WowCoach Logger** in the game's AddOns settings.
+Prefer a timer on screen? Turn on the recording badge. You can hide the minimap icon and bind a key to toggle recording.
 
-- `/wowcoach status`: what it's doing and how it's set up.
-- `/wowcoach start` and `/wowcoach stop`: record or stop right now.
-- `/wowcoach mode auto | ask | off`
-- `/wowcoach plan`: open a raid plan you copied from the website. `/wowcoach myjob` shows your own job again.
-- `/wowcoach help`
-- Bind a key to start and stop recording in the game's Key Bindings, under AddOns.
+## Where did my minimap icon go?
 
-## Then what?
+Check **Display** in WowCoach Logger and make sure the minimap icon is enabled. Some addons move icons into a button bar.
 
-Your log is in the game's `Logs` folder. Upload it at **forever.wowcoach.gg** for a report: clear time, boss kill times, deaths, interrupts and dispels, pull by pull. Or install the WowCoach app and it uploads for you as you play.
+**OneForAll** users can left-click the OneForAll icon, hold **Shift + Alt**, and drag the WowCoach icon outside the bar. OneForAll remembers that choice. To put it back in the bar, open **Quality of Life → Kept on the minimap** in OneForAll.
 
-## Safe and light
+## Choose what gets logged
 
-The addon turns the game's combat log on and off, and can turn on the Advanced Combat Logging setting (you can switch that off in its options). To decide when, it watches which zone you're in, when you die and come back, when combat ends, and boss kills and wipes for the recap. It doesn't read your log and doesn't touch your other addons. It sends something in one case only: a raid leader or assistant opens a raid plan and presses the button that shows everyone their job. That goes to the people in your raid, whose addon answers that it arrived. Never during a fight, and nowhere else.
+Type `/wowcoach` or open **Options → AddOns → WowCoach Logger**. With the controller interface, use the Options menu.
+
+Use **Recording** for the defaults, **Instance Rules** for exceptions, and **Display** for messages, the minimap icon and the on-screen timer.
+
+- **Locations** · Dungeons and raids are on by default. Add battlegrounds, arenas, scenarios or the open world.
+- **Start** · Record automatically, ask on entry or use manual controls.
+- **Stop** · Stop immediately, wait 1, 2 or 5 minutes, or keep recording until you stop it.
+- **Detail** · Advanced Combat Logging turns on by default for health and position data. Choose a reminder instead or leave the game setting alone.
+- **Recap** · See time inside, reported boss kills and wipes, and your deaths in one chat line after runs of at least a minute. You can turn off other chat messages separately.
+
+## Only want Mythic+ or a specific raid?
+
+On Retail, leave recording mode on **Automatic**, uncheck Dungeons and Raids, then search for **Keystone** on the **Instance Rules** tab. Set the matching dungeon difficulty to **Auto**. The rule applies when the game reports that difficulty.
+
+On both clients, visiting an instance adds it to the search list. Choose **Auto**, **Ask** or **Off** for that instance or a particular difficulty. **Default** removes the override. A specific instance and difficulty wins over the instance, then the shared difficulty. **Manual only** pauses all automatic starts.
+
+## Before the pull and after the run
+
+- Get a ready-check reminder if recording is unexpectedly off. Deliberate stops and declined prompts stay quiet.
+- Turn on the optional exit prompt or type `/wowcoach keep` during the countdown to keep this log going until you stop it yourself.
+- If your UI provides LibDataBroker, you can use its display to see recording status and toggle logging.
+
+## Raid plans
+
+Copy a plan from the website, click the minimap button or type `/wowcoach plan`, and paste it. The addon doesn't read your log or touch your other addons. It sends something in one case only: a raid leader or assistant opens a raid plan and presses the button that shows everyone their job. That goes to the people in the group, whose addon answers that it arrived. Never during a fight, and nowhere else.
+
+## Quick commands
+
+- `/wowcoach status` shows the current state, countdown and settings.
+- `/wowcoach start` and `/wowcoach stop` control recording.
+- `/wowcoach plan` opens the raid plan, `/wowcoach myjob` shows your own job.
+- `/wowcoach help` lists the commands.
+
+## Why is my log still running?
+
+Check `/wowcoach status` first. The two-minute timer starts when you leave, even if you finished the last boss earlier. Returning to a selected location cancels the countdown.
+
+If you or another addon started logging before you entered, WowCoach Logger leaves that log under your control. Use one automatic logger at a time. If you need to stop immediately, use `/wowcoach stop`.
+
+## Source code and support
+
+WowCoach Logger is open source under the MIT license. [View the source on GitHub](https://github.com/wowcoach-gg/wowcoach-logger).
+
+[Report a bug](https://github.com/wowcoach-gg/wowcoach-logger/issues) and include your game version, the instance, what happened and what `/wowcoach status` showed. Please leave out character names and raw combat logs.

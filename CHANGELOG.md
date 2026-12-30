@@ -7,10 +7,27 @@
 - Somebody leaves: one seat changes, the window says who takes what, and only the people whose job changed see their card again.
 - If the leader and an assistant both send a plan, everybody ends up with the same one, and the window says whose.
 - For people without the addon, a second button posts the jobs in raid chat.
-- A WowCoach button at the minimap: a click opens the raid plan, or your own job if your leader sent one. A right-click opens the options. Drag it along the edge, or switch it off in the options. The entry in the game's AddOns menu does the same, so a plain click there no longer opens the options.
+- Click the minimap button for the raid plan, or your own job if your leader sent one. Shift-click starts or stops recording (that was a plain click before), and a right-click still opens the options. The entry in the game's AddOns menu opens the plan too.
 - `/wowcoach myjob` shows your job again. Everything closes when a fight starts.
 
-## 1.0.0
+## 1.0.0-rc3
+
+- Split settings into Recording, Instance Rules and Display with a persistent status header.
+- Improve contrast, simplify idle text and hide empty search and paging controls.
+- Dim unavailable countdown and timer options while preserving saved preferences.
+- Show how to restore the minimap icon when OneForAll collects it.
+
+## 1.0.0-rc2
+
+- Target Retail 12.1.7 and Forever 1.60.1 in one package.
+- Search visited instances and set rules per difficulty. Common Retail filters are available before the first visit when the client supplies them.
+- Add ready-check reminders, an optional keep-recording prompt, `/wowcoach keep` and optional LibDataBroker support.
+- Preserve the active run if a stop is refused and retry an automatic stop once.
+
+## 1.0.0-rc1
+
+- See the stop countdown in settings, the minimap tooltip, the recording badge and `/wowcoach status`.
+- Updated the settings page and added the WowCoach icon.
 
 - Records a combat log in dungeons and raids, and stops after you leave.
 - Choose where: dungeons, raids, battlegrounds, arenas, scenarios, open world.
@@ -20,8 +37,11 @@
 - A log you start with /combatlog is yours. Stop one and it stays off in that instance, through wipes and reloads, and it tells you why if you come back. A fresh run later records again.
 - Turns on Advanced Combat Logging before it starts a log, or just reminds you.
 - One chat line when a run ends: time inside, boss kills, wipes, your deaths. Shown even with other chat messages off.
-- A small REC badge with the time recorded. Move, lock or hide it.
+- The minimap icon has a status light. It is red while recording, grey when there's nothing to record, amber when this place should be recorded but isn't. Click to start or stop, right-click for options, drag to move, or hide it.
+- An optional larger REC badge with the time recorded (off by default). Move or lock it.
+- Works alongside other addons that control combat logging: if one turns the log off during your run, it's turned back on once, and chat names the addon. If it happens again it's left off, so two addons never fight.
 - Tells you once when a log has run over an hour outside the places you chose.
+- Works with the controller interface: it uses chat instead of popups there, which the game blocks for addons.
 - A key binding to start and stop recording; `/wowcoach`, `/wowcoach status` and `/wowcoach help`.
 - Remembered answers are per character.
 - If something goes wrong in a game version it doesn't expect, it says so once and tells you where to report it.

@@ -11,6 +11,7 @@ local WCL = {}
 ns.WCL = WCL
 _G.WowCoachLogger = WCL
 
+WCL.LOGO = "Interface\\AddOns\\WowCoachLogger\\Logo"
 WCL.addonName = ADDON_NAME or "WowCoachLogger"
 
 -- Settings ---------------------------------------------------------------
@@ -29,13 +30,14 @@ WCL.DEFAULTS = {
   advanced = "enable",    -- enable | warn | ignore
   chat = true,
   recap = true,           -- one line at the end of a run: time, bosses, deaths
+  readyReminder = true,
+  askToKeep = false,
   longLogReminder = true, -- say so when a log runs an hour outside the chosen places
-  indicator = true,
+  minimap = true,         -- the button with the status light at the minimap
+  minimapAngle = 160,     -- degrees around the minimap, counterclockwise from the right
+  indicator = false,      -- the on-screen badge with the timer
   indicatorLocked = false,
-  minimap = true,         -- the button at the minimap
-  minimapAngle = 200,     -- where on its edge: 0 is right, 90 is up
   welcomed = false,
-  hintsShown = 0,         -- the upload hint shows on the first few runs only
 }
 
 WCL.CHOICES = {
@@ -45,11 +47,13 @@ WCL.CHOICES = {
 }
 
 WCL.STOP_DELAYS = { 0, 60, 120, 300 }
-WCL.UPLOAD_HINTS = 3
 WCL.REMEMBER_SECONDS = 2 * 60 * 60   -- a "no" or a /combatlog off lasts this long
 WCL.MIN_RECAP_SECONDS = 60
 WCL.LONG_LOG_SECONDS = 60 * 60
 WCL.FRESH_VISIT_SECONDS = 10 * 60    -- this long alive outside starts a fresh visit
+WCL.QUERY_SECONDS = 3                -- ask the game for the log's state at most this often
+WCL.LIMIT_SECONDS = 11               -- the game's limit on LoggingCombat resets after 10
+WCL.RECLAIM_SECONDS = 1              -- wait this long before undoing another addon's stop
 WCL.ISSUES_URL = "github.com/wowcoach-gg/wowcoach-logger/issues"
 
 -- Which setting covers which kind of place, by GetInstanceInfo's instanceType.
@@ -97,9 +101,15 @@ local function copyDefaults(saved)
   if not (isNumber(db.stopDelay) and db.stopDelay >= 0 and db.stopDelay <= 3600) then
     db.stopDelay = WCL.DEFAULTS.stopDelay
   end
-  if not (isNumber(db.hintsShown) and db.hintsShown >= 0) then db.hintsShown = 0 end
+  if not isNumber(db.minimapAngle) or math.abs(db.minimapAngle) > 360 then
+    db.minimapAngle = WCL.DEFAULTS.minimapAngle
+  end
   if not validPoint(db.indicatorPoint) then db.indicatorPoint = nil end
-  if not (isNumber(db.minimapAngle) and db.minimapAngle >= 0 and db.minimapAngle <= 360) then db.minimapAngle = WCL.DEFAULTS.minimapAngle end
+  if type(db.rules) ~= "table" then db.rules = {} end
+  if type(db.visited) ~= "table" then db.visited = {} end
+  for key, value in pairs(db.visited) do
+    if type(key) ~= "string" or type(value) ~= "string" then db.visited[key] = nil end
+  end
   db.state = nil   -- per-visit state lives per character now (WowCoachLoggerCharDB)
   return db
 end
@@ -114,6 +124,7 @@ local function validState(saved)
   if not validRun(state.run) then state.run = nil end
   if not isNumber(state.outsideAliveAt) then state.outsideAliveAt = nil end
   if not isNumber(state.externalStart) then state.externalStart = nil end
+  if type(state.externalBy) ~= "string" then state.externalBy = nil end
   return state
 end
 WCL.ValidState = validState
@@ -125,6 +136,11 @@ WCL.selfCall = false        -- true while this addon itself calls LoggingCombat
 WCL.stopToken = 0           -- bumps to cancel a pending stop
 WCL.stopPending = false
 WCL.askingKey = nil
+WCL.logging = false         -- last known state of the game's combat log
+WCL.limitedUntil = nil      -- the game is refusing LoggingCombat calls until then
+WCL.retry = nil             -- what to do once it answers again
+WCL.reclaimPending = nil    -- { key, by, run } while waiting to turn a log back on
+WCL.reclaimedKey = nil      -- place where we already turned it back on once
 WCL.advancedNoticeShown = false
 WCL.advancedPending = false -- our log started without it in combat; fix after combat
 WCL.listeners = {}
@@ -169,6 +185,21 @@ local function now() return GetTime and GetTime() or 0 end
 local function clock() return time and time() or now() end
 local function inCombat() return InCombatLockdown and InCombatLockdown() and true or false end
 
+-- Forever's controller interface takes over every game popup and window as it
+-- opens, inside the code that opened it. Opened by an addon, its protected
+-- calls are blocked ("blocked from an action only available to the Blizzard
+-- UI"). So with it on we never open one: chat says it instead.
+function WCL:UsesGamepadUI()
+  local style = Enum and Enum.InputDeviceInterfaceType
+  if style and style.Gamepad and C_InputInterfaceStyle and C_InputInterfaceStyle.GetCurrentStyle then
+    return C_InputInterfaceStyle.GetCurrentStyle() == style.Gamepad
+  end
+  if InputUtil and InputUtil.IsGamepadUIEnabled then return InputUtil.IsGamepadUIEnabled() and true or false end
+  local get = (C_CVar and C_CVar.GetCVar) or GetCVar
+  local value = get and get("InputDeviceInterfaceStyle")   -- nil where it doesn't exist
+  return value == "1" or value == 1
+end
+
 function WCL:Notify()
   for _, listener in ipairs(self.listeners) do pcall(listener) end
 end
@@ -177,18 +208,65 @@ function WCL:OnChange(listener)
   table.insert(self.listeners, listener)
 end
 
+-- The game allows 5 LoggingCombat calls per 10 seconds, shared by every addon
+-- and /combatlog. Even asking for the state counts, and past the limit it
+-- answers nil: not "off", but "unknown, and nothing changed". So the state is
+-- remembered here and the game is asked rarely.
 function WCL:IsLogging()
-  if not self.supported then return false end
-  return LoggingCombat() and true or false
+  return self.supported and self.logging or false
 end
 
-function WCL:SetLogging(on)
-  if not self.supported then return false end
+-- One call to the game: true, false, or nil when it's over the limit.
+function WCL:CallGame(...)
+  if not self.supported then return nil end
+  if self.limitedUntil and now() < self.limitedUntil then return nil end
   self.selfCall = true
-  local ok = pcall(LoggingCombat, on and true or false)
+  local ok, result = pcall(LoggingCombat, ...)
   self.selfCall = false
-  self.lastLogging = self:IsLogging()
-  return ok
+  if not ok then return nil end
+  if result == nil then
+    self.limitedUntil = now() + self.LIMIT_SECONDS
+    return nil
+  end
+  self.limitedUntil = nil
+  self.logging = result and true or false
+  return self.logging
+end
+
+-- Asks the game again, unless it was asked a moment ago.
+function WCL:RefreshLogging()
+  if self.askedAt and now() - self.askedAt < self.QUERY_SECONDS then return end
+  self.askedAt = now()
+  self:CallGame()
+end
+
+-- True when the log is now the way we want it, false when the game said no,
+-- nil when it's over the limit and nothing changed.
+function WCL:SetLogging(on)
+  local result = self:CallGame(on and true or false)
+  if result == nil then return nil end
+  return result == (on and true or false)
+end
+
+-- Over the limit: do it when the game answers again. Only the latest counts.
+function WCL:RetryLater(fn)
+  local retry = {}
+  local wait = math.max(1, (self.limitedUntil or now()) - now())
+  if not self.retry then
+    sayAlways("the game limits how often the combat log can be switched. Trying again in " .. math.ceil(wait) .. " seconds.")
+  end
+  self.retry = retry
+  if C_Timer and C_Timer.After then
+    C_Timer.After(wait, safe(function()
+      if self.retry ~= retry then return end
+      self.retry = nil
+      fn()
+      self:Evaluate()
+    end))
+  else
+    self.retry = nil
+  end
+  self:Notify()
 end
 
 -- Where the player is: the kind of place, its name and a key for the place.
@@ -204,11 +282,63 @@ function WCL:CurrentPlace()
   return instanceType, name, key
 end
 
-function WCL:Wants(instanceType)
+-- The visit key ignores difficulty so a manual stop survives difficulty changes.
+-- Preferences are more specific: this combination, this instance, then the
+-- difficulty across this type of content. Manual mode always wins.
+local function ruleKeys(kind, key, difficulty)
+  if not difficulty or difficulty == 0 then return key end
+  return key .. "/" .. difficulty, key, kind .. ":difficulty:" .. difficulty
+end
+
+function WCL:Discover(kind, name, key)
+  if kind == "none" or not name or name == "" then return end
+  local _, _, difficulty, label = GetInstanceInfo()
+  local specific, place, group = ruleKeys(kind, key, difficulty)
+  local visited = self.db.visited
+  visited[key] = name .. " (" .. kind .. ")"
+  if group then
+    label = label and label ~= "" and label or tostring(difficulty)
+    visited[specific] = name .. " / " .. label
+    visited[group] = "All " .. self.CONTEXT_SETTING[kind] .. " / " .. label
+  end
+  self.currentRule = specific
+end
+
+function WCL:RecordingMode(kind)
   local db = self.db
-  if not db or db.mode == "off" then return false end
-  local setting = self.CONTEXT_SETTING[instanceType]
-  return setting ~= nil and db[setting] == true
+  if not db or db.mode == "off" then return "off" end
+  if kind ~= "none" then
+    local here, _, key = self:CurrentPlace()
+    if here == kind then
+      local specific, place, group = ruleKeys(kind, key, select(3, GetInstanceInfo()))
+      local choice = db.rules[specific] or db.rules[place] or db.rules[group]
+      if self.CHOICES.mode[choice] then return choice end
+    end
+  end
+  return db[self.CONTEXT_SETTING[kind]] and db.mode or "off"
+end
+
+function WCL:Wants(kind)
+  return self:RecordingMode(kind) ~= "off"
+end
+
+function WCL:SetRule(key, choice)
+  if not self.db.visited[key] or (choice and not self.CHOICES.mode[choice]) then return end
+  self.db.rules[key] = choice
+  self:Evaluate()
+end
+
+function WCL:ReadyCheck()
+  if not self.db.readyReminder or not self.supported then return end
+  local kind, _, key = self:CurrentPlace()
+  if kind == "none" or not self:Wants(kind) then return end
+  if self.lastReady and now() - self.lastReady < 30 then return end
+  if self:Remembers("manualOff", key) or self:Remembers("declined", key) then return end
+  self:RefreshLogging()
+  if not self:IsLogging() and not self.retry and not self.limitedUntil then
+    self.lastReady = now()
+    sayAlways("ready check: logging is off. Type /wowcoach start to record.")
+  end
 end
 
 function WCL:IsDead()
@@ -253,6 +383,7 @@ function WCL:TrackVisit(instanceType, key)
     local m = state[slot]
     if m and (m.key ~= key or fresh) then state[slot] = nil end
   end
+  if self.reclaimedKey and (self.reclaimedKey ~= key or fresh) then self.reclaimedKey = nil end
   if self.dismissedKey and self.dismissedKey ~= key then self.dismissedKey = nil end
 end
 
@@ -313,14 +444,26 @@ function WCL:CheckRunningAdvanced()
     -- Our own log: restart it so its header says advanced is on.
     self.advancedPending = false
     if self:SetAdvanced() then
-      self:SetLogging(false)
-      self:SetLogging(true)
-      say("turned on Advanced Combat Logging and restarted the log so it has health and positions.")
+      self:RestartLog()
       return
     end
   end
   self.advancedPending = false
   self:WarnAdvanced()   -- the player's own log: only remind them
+end
+
+-- Off and on again, so the log's header has the new setting.
+function WCL:RestartLog()
+  if not self.state.startedByUs then return end
+  if self:IsLogging() and self:SetLogging(false) == nil then
+    return self:RetryLater(function() self:RestartLog() end)
+  end
+  if self:SetLogging(true) == nil then
+    return self:RetryLater(function() self:RestartLog() end)
+  end
+  if self:IsLogging() then
+    say("turned on Advanced Combat Logging and restarted the log so it has health and positions.")
+  end
 end
 
 -- Run recap ------------------------------------------------------------------
@@ -369,18 +512,13 @@ function WCL:FinishRun(lead)
   end
   local line = lead or "stopped recording"
   if recap then line = line .. ". " .. recap end
-  if self.db.hintsShown < self.UPLOAD_HINTS then
-    self.db.hintsShown = self.db.hintsShown + 1
-    line = line .. ". Upload the log from your Logs folder at forever.wowcoach.gg, or let the WowCoach app do it."
-  else
-    line = line .. "."
-  end
-  sayAlways(line)
+  sayAlways(line .. ".")
 end
 
 function WCL:OnEncounterEnd(success)
   local run = self.state.run
   if not run or not self:IsLogging() then return end
+  if issecretvalue and issecretvalue(success) then return end
   if success == 1 or success == true then
     run.kills = run.kills + 1
   else
@@ -395,44 +533,115 @@ end
 
 -- Starting and stopping ----------------------------------------------------
 
+function WCL:HideKeep()
+  if self.keepShown and StaticPopup_Hide then StaticPopup_Hide("WOWCOACH_LOGGER_KEEP") end
+  self.keepShown = nil
+end
+
+function WCL:KeepRecording(token)
+  if not self.stopPending or token ~= self.stopToken or not self.state.startedByUs or not self:IsLogging() then
+    return
+  end
+  local started = self:RecordingSince()
+  local run = self.state.run
+  local leftAt = run and run.leftAt
+  self:CancelStop()
+  if run then
+    run.leftAt = leftAt
+    self:FinishRun("run finished")
+  end
+  self.state.startedByUs = false
+  self.state.externalStart, self.state.externalBy = started or now(), "player"
+  sayAlways("recording will continue until you use /wowcoach stop.")
+  self:Notify()
+end
+
 function WCL:CancelStop()
+  self:HideKeep()
   self.stopToken = self.stopToken + 1
   self.stopPending = false
+  self.stopAt = nil
   local run = self.db and self.state.run
   if run then run.leftAt = nil end
 end
 
-function WCL:Start(placeName)
+-- Returns true when recording, false when the game refused, nil when it has to
+-- wait for the game's limit. Options: by = "player" for a start by hand,
+-- run = a run to carry on, message = said instead of the usual line.
+function WCL:Start(placeName, options)
+  options = options or {}
   self:CancelStop()
+  self.reclaimPending = nil
   self:HideAsk()
-  if self:IsLogging() then return end
+  if self:IsLogging() then return true end
   self:PrepareAdvanced()
-  if not self:SetLogging(true) or not self:IsLogging() then
-    self:Notify()
-    return
+  local started = self:SetLogging(true)
+  if started == nil then
+    local _, _, key = self:CurrentPlace()
+    self:RetryLater(function()
+      local instanceType, _, here = self:CurrentPlace()
+      if options.by == "player" or (here == key and self:Wants(instanceType)) then
+        self:Start(placeName, options)
+      end
+    end)
+    return nil
   end
+  if not started then
+    if options.by ~= "player" then sayAlways("WoW did not start logging. Check /wowcoach status or use /wowcoach start.") end
+    self:Notify()
+    return false
+  end
+  self.retry = nil
   self.state.startedByUs = true
+  self.state.externalStart, self.state.externalBy = nil, nil
   self:BeginRun()
-  if placeName and placeName ~= "" then
+  if options.run then self.state.run = options.run end
+  -- Started by hand outside the places they chose: they decide when it stops.
+  if options.by == "player" and not self:Wants((self:CurrentPlace())) then
+    self.state.startedByUs = false
+    self.state.run = nil
+    self.state.externalStart, self.state.externalBy = now(), "player"
+  end
+  if options.message then
+    sayAlways(options.message)
+  elseif placeName and placeName ~= "" then
     say("recording a combat log for " .. placeName .. ".")
   else
     say("recording a combat log.")
   end
   self:Notify()
+  return true
 end
 
-function WCL:Stop(lead)
+-- retry: what to do instead of a plain second try when the game makes us wait.
+function WCL:Stop(lead, retry)
   local run = self.state.run
   local leftAt = run and run.leftAt
   self:CancelStop()
   if run then run.leftAt = leftAt end   -- the recap counts time inside only
   if self:IsLogging() then
-    self:SetLogging(false)
+    local stopped = self:SetLogging(false)
+    if stopped == nil then
+      return self:RetryLater(retry or function() self:Stop(lead) end)
+    elseif not stopped then
+      self.retry = nil
+      sayAlways("WoW is still recording. Check /wowcoach status or use /wowcoach stop.")
+      self:Notify()
+      return false
+    end
     self:FinishRun(lead)
   end
+  self.retry = nil
   self.state.startedByUs = false
+  self.state.externalStart, self.state.externalBy = nil, nil
   self.state.run = nil
   self:Notify()
+  return true
+end
+
+function WCL:StopCountdown()
+  if not self.stopAt then return nil end
+  return self.FormatElapsed(math.ceil(self.stopAt - now()))
 end
 
 function WCL:ScheduleStop()
@@ -447,21 +656,40 @@ function WCL:ScheduleStop()
     return
   end
   self.stopPending = true
-  C_Timer.After(delay, function()
+  self.stopAt = now() + delay
+  say("recording will stop in " .. self:StopCountdown() .. ". Returning to a recorded zone cancels the timer.")
+  C_Timer.After(delay, safe(function()
     if token == self.stopToken then self:FireStop() end
-  end)
+  end))
+  if self.db.askToKeep then
+    if not self:UsesGamepadUI() and StaticPopup_Show then
+      self.keepShown = StaticPopup_Show("WOWCOACH_LOGGER_KEEP", nil, nil, { token = token })
+    end
+    if not self.keepShown then sayAlways("keep recording? Type /wowcoach keep before the timer ends.") end
+  end
   self:Notify()
 end
 
-function WCL:FireStop()
+function WCL:FireStop(repeated)
+  self:HideKeep()
   self.stopPending = false
+  self.stopAt = nil
   local instanceType, _, key = self:CurrentPlace()
-  if self:Wants(instanceType) then return self:Evaluate() end
+  if self.db.stopWhen ~= "leave" or self:Wants(instanceType) then return self:Evaluate() end
   if self.db.keepWhileDead and self:IsDead() then return self:Notify() end
   if not (self.state.startedByUs and self:IsLogging()) then return self:Notify() end
   local run = self.state.run
   local stillHere = run and run.key == key
-  self:Stop(stillHere and "stopped recording" or "you left, so recording stopped")
+  local result = self:Stop(stillHere and "stopped recording" or "you left, so recording stopped",
+    function() self:FireStop(repeated) end)
+  if result == false and not repeated and C_Timer and C_Timer.After then
+    -- A refused stop is distinct from throttling. Retry once, and only if
+    -- nothing (manual action, new visit, settings change) superseded it.
+    local token = self.stopToken
+    C_Timer.After(self.LIMIT_SECONDS, safe(function()
+      if token == self.stopToken then self:FireStop(true) end
+    end))
+  end
 end
 
 -- Called when the stop delay changes, so a pending stop uses the new value.
@@ -480,6 +708,12 @@ end
 -- The prompt for "ask me each time".
 function WCL:ShowAsk(placeName, key)
   if self.askingKey == key then return end
+  if self:UsesGamepadUI() then
+    self.dismissedKey = key   -- asked once per visit
+    sayAlways("record " .. (placeName or "here") .. "? Type /wowcoach start or Shift-click the minimap icon.")
+    self:Notify()
+    return
+  end
   if not StaticPopup_Show then return end
   local shown = StaticPopup_Show("WOWCOACH_LOGGER_ASK", placeName or "this instance", nil, { key = key, name = placeName })
   if not shown then return end   -- no free popup slot: try again on the next event
@@ -531,9 +765,17 @@ end
 function WCL:Evaluate()
   if not self.db or not self.supported then return end
   local instanceType, placeName, key = self:CurrentPlace()
+  self.currentRule = nil
+  self:Discover(instanceType, placeName, key)
   self:TrackVisit(instanceType, key)
-  if self.askingKey and self.askingKey ~= key then self:HideAsk() end
+  if self.askingKey and (self.askingKey ~= key or self:RecordingMode(instanceType) ~= "ask") then self:HideAsk() end
+  if self.reclaimPending then
+    if self.reclaimPending.key == key and not self:IsLogging() then return self:Notify() end
+    self.reclaimPending = nil   -- moved on, or it's already back on
+  end
+  if self.retry then return self:Notify() end   -- looks again once the game answers
 
+  self:RefreshLogging()
   local logging = self:IsLogging()
   if not logging and self.state.startedByUs then
     -- Our log went off without us: /combatlog or another addon, and the hook
@@ -541,13 +783,12 @@ function WCL:Evaluate()
     local run = self.state.run
     self:Remember("manualOff", run and run.key or key)
     self.state.manualOff.noticed = true
-    say("logging was turned off by you or another addon. Type /wowcoach start to record here again.")
+    self:SayStopped(instanceType, nil)
   end
-  self.lastLogging = logging
   if not logging then
     self.state.startedByUs = false
     self.state.run = nil
-    self.state.externalStart = nil
+    self.state.externalStart, self.state.externalBy = nil, nil
   end
 
   if self:Wants(instanceType) then
@@ -573,7 +814,7 @@ function WCL:Evaluate()
       self:NoticeBlocked("declined", instanceType ~= "none" and placeName or nil)
     elseif self.dismissedKey ~= key then
       local name = instanceType ~= "none" and placeName or nil
-      if self.db.mode == "ask" then
+      if self:RecordingMode(instanceType) == "ask" then
         self:ShowAsk(name, key)
       else
         self:Start(name)
@@ -596,30 +837,108 @@ function WCL:Evaluate()
   self:Notify()
 end
 
--- Notice /combatlog and other addons turning logging on or off, so the
--- player's own choice always wins.
-function WCL:OnLoggingCombatCalled()
+-- Other addons share the one combat log switch --------------------------------
+
+-- Who called LoggingCombat? Reads the call stack from inside our hook.
+-- Returns "addon" and its folder name, "player" for /combatlog and macros, or
+-- nil when it can't tell. A slash command or a click on another addon's button
+-- is the player's doing, so it counts as "player".
+function WCL:FindCaller()
+  if type(debugstack) ~= "function" then return nil end
+  local ok, stack = pcall(debugstack, 2, 40, 40)
+  if not ok or type(stack) ~= "string" then return nil end
+  local kind, name
+  for line in stack:gmatch("[^\n]+") do
+    local addon = line:match("AddOns[\\/]([^\\/]+)[\\/]")
+    local blizzard = line:find("FrameXML", 1, true) or (addon and addon:find("^Blizzard_"))
+    if blizzard then
+      if line:find("Chat", 1, true) then return "player" end
+      kind = kind or "player"
+    elseif addon and addon ~= self.addonName and not kind then
+      kind, name = "addon", addon
+    end
+  end
+  if kind == "addon" and type(GetMouseButtonClicked) == "function" then
+    local clicked, button = pcall(GetMouseButtonClicked)
+    if clicked and type(button) == "string" and button ~= "" then return "player" end
+  end
+  return kind, name
+end
+
+-- Logging stopped and it wasn't us. In a place they chose to record this is
+-- said even with chat messages off: the rest of the run is being lost.
+function WCL:SayStopped(instanceType, addon)
+  local speak = self:Wants(instanceType) and sayAlways or say
+  if addon then
+    speak(addon .. " turned combat logging off, so WowCoach is leaving it off here. Turn off automatic logging in " .. addon .. ", or type /wowcoach start.")
+  else
+    speak("logging was turned off by you or another addon. Type /wowcoach start to record here again.")
+  end
+end
+
+-- Another addon stopped the log where the player wants one: turn it back on,
+-- once per visit. If it happens again we leave it, so two addons never fight.
+function WCL:ScheduleReclaim(key, addon, run)
+  local pending = { key = key, by = addon, run = run }
+  self.reclaimedKey = key
+  self.reclaimPending = pending
+  C_Timer.After(self.RECLAIM_SECONDS, safe(function()
+    if self.reclaimPending ~= pending then return end
+    self.reclaimPending = nil
+    local instanceType, _, here = self:CurrentPlace()
+    if here == key and self:Wants(instanceType) and not self:IsLogging() then
+      self:Start(nil, {
+        run = pending.run,   -- still the same run
+        message = addon .. " turned combat logging off, so WowCoach turned it back on. If both log automatically, turn that off in " .. addon .. ".",
+      })
+    end
+    self:Evaluate()
+  end))
+end
+
+-- Notice /combatlog and other addons turning logging on or off. The player's
+-- own choice always wins; another addon's stop is undone once.
+function WCL:OnLoggingCombatCalled(wanted)
   if self.selfCall or not self.db then return end
-  local on = self:IsLogging()
-  if on == self.lastLogging then return end   -- a call that changed nothing
-  self.lastLogging = on
-  local _, _, key = self:CurrentPlace()
-  local wasOurs = self.state.startedByUs
+  if (wanted and true or false) == self:IsLogging() then return end   -- a call that changed nothing
+  local caller, addon = self:FindCaller()
+  local before = self:IsLogging()
+  local function check()
+    local on = self:CallGame()
+    if on ~= nil and on ~= before then self:OnLoggingChanged(on, caller, addon) end
+    return on
+  end
+  -- Their call may have been over the limit too: look again before believing it.
+  if check() == nil and C_Timer and C_Timer.After then
+    C_Timer.After(self.LIMIT_SECONDS, safe(function()
+      if self:IsLogging() == before then check() end
+    end))
+  end
+end
+
+function WCL:OnLoggingChanged(on, caller, addon)
+  local instanceType, _, key = self:CurrentPlace()
+  local wasOurs, run = self.state.startedByUs, self.state.run
   self:CancelStop()
+  self.reclaimPending, self.retry = nil, nil
+  self.state.startedByUs = false   -- if it's on, it's theirs: never stop it for them
+  self.state.run = nil
   if on then
-    self.state.startedByUs = false   -- theirs: never stop it for them
-    self.state.manualOff = nil
-    self.state.run = nil
+    if caller ~= "addon" then self.state.manualOff = nil end
     self.state.externalStart = now()
+    self.state.externalBy = addon or (caller == "player" and "player") or nil
     self:HideAsk()
   else
-    self.state.startedByUs = false
-    self.state.externalStart = nil
-    self:Remember("manualOff", key)     -- do not turn it back on here
-    self.state.manualOff.noticed = true
-    if wasOurs then
-      self.state.run = nil
-      say("logging was turned off by you or another addon. Type /wowcoach start to record here again.")
+    self.state.externalStart, self.state.externalBy = nil, nil
+    local wanted = self:Wants(instanceType)
+    local refused = self:Remembers("manualOff", key) or self:Remembers("declined", key)
+    if caller == "addon" and wanted and not refused and self.reclaimedKey ~= key
+      and (wasOurs or self:RecordingMode(instanceType) == "auto") and C_Timer and C_Timer.After then
+      self:ScheduleReclaim(key, addon, wasOurs and run or nil)
+    elseif not (caller == "addon" and refused) then
+      self:Remember("manualOff", key)     -- do not turn it back on here
+      self.state.manualOff.noticed = true
+      if wasOurs or wanted then self:SayStopped(instanceType, addon) end
     end
   end
   self:Notify()
@@ -629,6 +948,11 @@ end
 -- "keep going until I stop it") grows without limit. Say so once per log.
 -- The hour counts from when the log was last seen in a chosen place.
 function WCL:CheckLongLog()
+  if self.db and not self.retry then
+    local before = self:IsLogging()
+    self:RefreshLogging()
+    if self:IsLogging() ~= before then self:Evaluate() end
+  end
   if not self.db or not self:IsLogging() then
     self.outsideSince, self.longLogReminded = nil, false
     return
@@ -651,11 +975,20 @@ end
 -- Status text, shared by the slash command, the badge and the options.
 function WCL:StatusText()
   if not self.supported then return "This game version can't turn on the combat log from an addon." end
+  if self.retry then return "Waiting a few seconds: the game limits how often the combat log can be switched." end
   local instanceType, placeName = self:CurrentPlace()
   if self:IsLogging() then
-    local whose = self.state.startedByUs and "" or " (you turned it on)"
+    local by = self.state.externalBy
+    local whose = " (turned on by you or another addon)"
+    if self.state.startedByUs then
+      whose = ""
+    elseif by == "player" then
+      whose = " (you turned it on)"
+    elseif by then
+      whose = " (" .. by .. " turned it on)"
+    end
     if self.stopPending then
-      return "Recording" .. whose .. ". Stops soon because you left."
+      return "Recording" .. whose .. ". Stops in " .. self:StopCountdown() .. "."
     end
     return "Recording" .. whose .. "."
   end
@@ -666,7 +999,12 @@ function WCL:StatusText()
     if instanceType ~= "none" and placeName then return "Not recording in " .. placeName .. "." end
     return "Not recording."
   end
-  return "Not recording. Nothing to record here."
+  local db = self.db
+  if db.mode == "auto" and db.dungeons and db.raids and not next(db.rules)
+    and not (db.arenas or db.battlegrounds or db.scenarios or db.world) then
+    return "Idle. Waiting for a dungeon or raid."
+  end
+  return "Idle. This location isn't selected."
 end
 
 -- Recording badge -------------------------------------------------------------
@@ -718,7 +1056,7 @@ function WCL:CreateIndicator()
   frame:SetScript("OnEnter", function(f)
     if not GameTooltip then return end
     GameTooltip:SetOwner(f, "ANCHOR_BOTTOM")
-    GameTooltip:AddLine("WowCoach Logger")
+    GameTooltip:AddLine("|T" .. self.LOGO .. ":20:20|t  WowCoach Logger")
     GameTooltip:AddLine(WCL:StatusText(), 1, 1, 1, true)
     GameTooltip:AddLine("Drag to move. Right-click for options.", 0.7, 0.7, 0.7, true)
     GameTooltip:Show()
@@ -750,13 +1088,17 @@ function WCL:PlaceIndicator()
   end
 end
 
+function WCL:RecordingSince()
+  local run = self.state.run
+  return (run and run.started) or self.state.externalStart
+end
+
 function WCL:UpdateIndicatorText()
   local frame = self.indicator
   if not frame or not frame.shownState then return end
   if frame.shownState == "rec" then
-    local run = self.state.run
-    local started = (run and run.started) or self.state.externalStart
-    local label = self.stopPending and "WowCoach: stopping soon" or "WowCoach: recording"
+    local started = self:RecordingSince()
+    local label = self.stopPending and ("REC   Stops in " .. self:StopCountdown()) or "WowCoach: recording"
     if started and not self.stopPending then label = "WowCoach: REC " .. formatElapsed(now() - started) end
     frame.text:SetText(label)
   else
@@ -787,12 +1129,153 @@ function WCL:UpdateIndicator()
   frame:Show()
 end
 
+-- Minimap dot -----------------------------------------------------------------
+
+-- A tiny status light. Amber is the one that matters: this place should be
+-- recorded and isn't.
+local DOT_COLORS = {
+  recording = { 0.93, 0.15, 0.15 },
+  missing = { 1, 0.7, 0.1 },
+  idle = { 0.55, 0.55, 0.55 },
+}
+local CIRCLE = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+
+function WCL:DotState()
+  if self:IsLogging() then return "recording" end
+  if self.supported and self:Wants((self:CurrentPlace())) then return "missing" end
+  return "idle"
+end
+
+function WCL:PlaceMinimapDot(angle)
+  local dot = self.minimapDot
+  if not dot then return end
+  local radians = math.rad(angle or self.db.minimapAngle)
+  local x, y = math.cos(radians), math.sin(radians)
+  if GetMinimapShape and GetMinimapShape() == "SQUARE" then
+    local edge = math.max(math.abs(x), math.abs(y))
+    x, y = x / edge, y / edge
+  end
+  dot:ClearAllPoints()
+  dot:SetPoint("CENTER", Minimap, "CENTER", x * (Minimap:GetWidth() / 2 + 4), y * (Minimap:GetHeight() / 2 + 4))
+end
+
+local function cursorAngle()
+  local mx, my = Minimap:GetCenter()
+  local scale = Minimap:GetEffectiveScale()
+  local cx, cy = GetCursorPosition()
+  return math.floor(math.deg(math.atan2(cy / scale - my, cx / scale - mx)) + 0.5) % 360
+end
+
+function WCL:ShowDotTooltip()
+  if not GameTooltip or not self.minimapDot then return end
+  GameTooltip:SetOwner(self.minimapDot, "ANCHOR_LEFT")
+  GameTooltip:AddLine("|T" .. self.LOGO .. ":20:20|t  WowCoach Logger")
+  GameTooltip:AddLine(self:StatusText(), 1, 1, 1, true)
+  local since = self:IsLogging() and self:RecordingSince()
+  if since then GameTooltip:AddLine("Recording for " .. formatElapsed(now() - since), 1, 1, 1) end
+  local collected = OneForAllMinimapCollectorBar and self.minimapDot:GetParent() == OneForAllMinimapCollectorBar
+  if ns.PlanUI then GameTooltip:AddLine("Click: " .. ns.PlanUI:ClickText(), 1, 1, 1, true) end
+  GameTooltip:AddLine("Shift-click to start or stop recording. Right-click for options.", 0.7, 0.7, 0.7, true)
+  GameTooltip:AddLine(collected and "Shift + Alt + drag outside the bar to restore the minimap icon." or "Drag to move.", 0.7, 0.7, 0.7, true)
+  GameTooltip:Show()
+end
+
+function WCL:CreateMinimapDot()
+  if self.minimapDot or not CreateFrame or not Minimap then return end
+  -- Parented after it's made: the controller interface hooks CreateFrame and
+  -- can end up running its own code inside ours when the parent is a game frame.
+  local dot = CreateFrame("Button", "WowCoachLoggerMinimapDot")
+  dot:SetParent(Minimap)
+  dot:SetSize(26, 26)
+  dot:SetFrameStrata("MEDIUM")
+  dot:SetFrameLevel((Minimap:GetFrameLevel() or 1) + 8)
+  dot:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  dot:RegisterForDrag("LeftButton")
+
+  local rim = dot:CreateTexture(nil, "BACKGROUND")
+  rim:SetTexture(CIRCLE)
+  rim:SetVertexColor(0, 0, 0, 0.85)
+  rim:SetSize(26, 26)
+  rim:SetPoint("CENTER")
+  local icon = dot:CreateTexture(nil, "ARTWORK")
+  icon:SetTexture(self.LOGO)
+  icon:SetSize(22, 22)
+  icon:SetPoint("CENTER")
+  local ring = dot:CreateTexture(nil, "OVERLAY", nil, 0)
+  ring:SetTexture(CIRCLE)
+  ring:SetVertexColor(0, 0, 0, 1)
+  ring:SetSize(12, 12)
+  ring:SetPoint("BOTTOMRIGHT", 2, -2)
+  local light = dot:CreateTexture(nil, "OVERLAY", nil, 1)
+  light:SetTexture(CIRCLE)
+  light:SetSize(9, 9)
+  light:SetPoint("CENTER", ring, "CENTER")
+  dot.light = light
+
+  dot:SetScript("OnClick", safe(function(_, button)
+    if button ~= "RightButton" and IsShiftKeyDown and IsShiftKeyDown() then
+      WCL:Slash(WCL:IsLogging() and "stop" or "start")
+      WCL:ShowDotTooltip()
+    else
+      if GameTooltip then GameTooltip:Hide() end
+      WCL:Click(button)
+    end
+  end))
+  local dragging = false
+  dot:SetScript("OnEnter", safe(function()
+    if dragging then return end
+    WCL:ShowDotTooltip()
+    if not GameTooltip or not GameTooltip.IsOwned then return end
+    local elapsed = 0
+    dot:SetScript("OnUpdate", safe(function(_, dt)
+      elapsed = elapsed + dt
+      if elapsed < 1 then return end
+      elapsed = 0
+      if GameTooltip:IsOwned(dot) then WCL:ShowDotTooltip() end
+    end))
+  end))
+  dot:SetScript("OnLeave", function()
+    if not dragging then dot:SetScript("OnUpdate", nil) end
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  dot:SetScript("OnDragStart", function(f)
+    dragging = true
+    if GameTooltip then GameTooltip:Hide() end
+    f:SetScript("OnUpdate", safe(function() WCL:PlaceMinimapDot(cursorAngle()) end))
+  end)
+  dot:SetScript("OnDragStop", safe(function(f)
+    dragging = false
+    f:SetScript("OnUpdate", nil)
+    WCL.db.minimapAngle = cursorAngle()
+    WCL:PlaceMinimapDot()
+  end))
+  Minimap:HookScript("OnSizeChanged", safe(function() WCL:PlaceMinimapDot() end))
+
+  self.minimapDot = dot
+  self:PlaceMinimapDot()
+  self:UpdateMinimapDot()
+end
+
+function WCL:UpdateMinimapDot()
+  local dot = self.minimapDot
+  if not dot then return end
+  if not self.db.minimap then dot:Hide() return end
+  dot.state = self:DotState()
+  local color = DOT_COLORS[dot.state]
+  dot.light:SetVertexColor(color[1], color[2], color[3], 1)
+  dot:Show()
+end
+
 -- Options and slash command ----------------------------------------------------
 
 function WCL:OpenOptions()
   if inCombat() then
     sayAlways("options open after combat.")
     self.openAfterCombat = true
+    return
+  end
+  if self:UsesGamepadUI() then
+    sayAlways("with the controller interface on, open the options from the game menu: Options > AddOns > WowCoach Logger. Or type /wowcoach help.")
     return
   end
   if self.optionsCategory and Settings and Settings.OpenToCategory then
@@ -831,7 +1314,8 @@ function WCL:SettingsSummary()
   if db.mode == "off" then
     return "Automatic recording is off, so it records only when you start it. Advanced Combat Logging is " .. advanced .. "."
   end
-  return "Records " .. MODE_TEXT[db.mode] .. " in " .. where .. ", " .. stop .. ". Advanced Combat Logging is " .. advanced .. "."
+  local prefix = next(db.rules) and ("Here: " .. self:RecordingMode((self:CurrentPlace())) .. ". Default: ") or ""
+  return prefix .. "Records " .. MODE_TEXT[db.mode] .. " in " .. where .. ", " .. stop .. ". Advanced Combat Logging is " .. advanced .. "."
 end
 
 function WCL:Slash(input)
@@ -846,41 +1330,49 @@ function WCL:Slash(input)
     sayAlways(self:StatusText())
     if self.supported then sayAlways(self:SettingsSummary()) end
   elseif command == "help" or command == "?" then
-    sayAlways("/wowcoach opens the options. /wowcoach status shows what it's doing. /wowcoach start and /wowcoach stop record or stop right now. /wowcoach mode auto, ask or off changes when it records. /wowcoach plan opens the raid plan and /wowcoach myjob shows your job. You can also bind a key to start and stop under Key Bindings > AddOns.")
+    sayAlways("/wowcoach opens the options. /wowcoach status shows what it's doing. /wowcoach start and /wowcoach stop record or stop right now. /wowcoach keep cancels the countdown. /wowcoach mode auto, ask or off changes when it records. /wowcoach plan opens the raid plan and /wowcoach myjob shows your job. You can also bind a key to start and stop under Key Bindings > AddOns.")
   elseif not self.supported then
     sayAlways(self:StatusText())
+  elseif command == "keep" then
+    if self.stopPending then self:KeepRecording(self.stopToken)
+    else sayAlways("no stop countdown is running.") end
   elseif command == "start" or command == "on" then
-    if self:IsLogging() then
-      sayAlways("already recording.")
-      return
-    end
     local instanceType, placeName = self:CurrentPlace()
     self.state.declined, self.state.manualOff = nil, nil
-    self:Start(instanceType ~= "none" and placeName or nil)
-    -- Started by hand outside the places they chose: they decide when it stops.
-    if not self:Wants(instanceType) then
-      self.state.startedByUs = false
-      self.state.run = nil
-      if self:IsLogging() then self.state.externalStart = now() end
-    end
     self.dismissedKey = nil
-    if not self:IsLogging() then sayAlways("could not turn the combat log on.") end
+    if self:IsLogging() then
+      self.retry = nil   -- a stop that was waiting
+      sayAlways("already recording.")
+      self:Notify()
+      return
+    end
+    local started = self:Start(instanceType ~= "none" and placeName or nil, { by = "player" })
+    if started == false then sayAlways("could not turn the combat log on.") end
     self:Notify()
   elseif command == "stop" or command == "off" then
     if not self:IsLogging() then
+      if self.reclaimPending or self.retry then   -- about to turn it on: don't
+        local _, _, here = self:CurrentPlace()
+        self:Remember("manualOff", here)
+        self.state.manualOff.noticed = true
+        self.reclaimPending, self.retry = nil, nil
+        self:Notify()
+      end
       sayAlways("not recording.")
       return
     end
     local instanceType, placeName, key = self:CurrentPlace()
-    self:Stop("stopped recording")
-    self.state.externalStart = nil
-    self:Remember("manualOff", key)
-    self.state.manualOff.noticed = true
-    if self:Wants(instanceType) then
-      local here = instanceType ~= "none" and placeName or "here"
-      sayAlways("it stays off in " .. here .. " until you type /wowcoach start.")
+    local function stopByHand()
+      if not self:Stop("stopped recording", stopByHand) then return end
+      self:Remember("manualOff", key)
+      self.state.manualOff.noticed = true
+      if self:Wants(instanceType) and select(3, self:CurrentPlace()) == key then
+        local here = instanceType ~= "none" and placeName or "here"
+        sayAlways("it stays off in " .. here .. " until you type /wowcoach start.")
+      end
+      self:Notify()
     end
-    self:Notify()
+    stopByHand()
   elseif command == "mode" and self.CHOICES.mode[rest] then
     self.db.mode = rest
     sayAlways("automatic recording is now " .. rest .. ".")
@@ -896,12 +1388,12 @@ function WCL:Click(button)
   if button ~= "RightButton" and ns.PlanUI then ns.PlanUI:Click() else self:OpenOptions() end
 end
 
-function WCL:ClickTip(frame, more)
+function WCL:ClickTip(frame)
   if not GameTooltip then return end
   GameTooltip:SetOwner(frame, "ANCHOR_LEFT")
   GameTooltip:AddLine("WowCoach")
   if ns.PlanUI then GameTooltip:AddLine("Click: " .. ns.PlanUI:ClickText(), 1, 1, 1, true) end
-  GameTooltip:AddLine("Right-click: options" .. (more and ". " .. more or ""), 0.7, 0.7, 0.7, true)
+  GameTooltip:AddLine("Right-click: options", 0.7, 0.7, 0.7, true)
   GameTooltip:Show()
 end
 
@@ -922,26 +1414,62 @@ end)
 local events = CreateFrame("Frame")
 WCL.eventFrame = events
 
+-- Use the player's broker display when a host provides LibDataBroker.
+function WCL:CreateBroker()
+  if not LibStub then return end
+  local lib = LibStub("LibDataBroker-1.1", true)
+  if not lib then return end
+  local broker = lib:NewDataObject("WowCoach Logger", {
+    type = "data source", icon = self.LOGO, label = "WowCoach Logger",
+    OnClick = function(_, button)
+      if button == "RightButton" then self:OpenOptions()
+      else self:Slash(self:IsLogging() and "stop" or "start") end
+    end,
+    OnTooltipShow = function(tip) tip:AddLine(self:StatusText()) end,
+  })
+  if broker then
+    local function refresh()
+      broker.text = self:IsLogging() and (self.stopPending and "Stopping" or "REC") or "Off"
+    end
+    self:OnChange(refresh)
+    refresh()
+  end
+end
+
+-- Offer common Retail filters before the first visit. Ask the running
+-- client for labels and kinds, and discover other difficulties on entry.
+function WCL:SeedDifficulties()
+  if not WOW_PROJECT_MAINLINE or WOW_PROJECT_ID ~= WOW_PROJECT_MAINLINE or not GetDifficultyInfo then return end
+  for _, id in ipairs({ 1, 2, 23, 8, 17, 14, 15, 16 }) do
+    local ok, label, kind = pcall(GetDifficultyInfo, id)
+    if ok and label and (kind == "party" or kind == "raid") then
+      self.db.visited[kind .. ":difficulty:" .. id] = "All " .. self.CONTEXT_SETTING[kind] .. " / " .. label
+    end
+  end
+end
+
 function WCL:OnLoaded()
   WowCoachLoggerDB = copyDefaults(WowCoachLoggerDB)
   self.db = WowCoachLoggerDB
+  self:SeedDifficulties()
   WowCoachLoggerCharDB = validState(WowCoachLoggerCharDB)
   self.state = WowCoachLoggerCharDB
-  self.lastLogging = self:IsLogging()
-  if not self.lastLogging then
+  self.askedAt = now()
+  local logging = self:CallGame()
+  if logging == nil then self.logging = self.state.startedByUs end   -- no answer yet: trust the last session
+  if logging == false then
     -- A new session: the game starts with logging off.
     self.state.startedByUs = false
     self.state.run = nil
-    self.state.externalStart = nil
+    self.state.externalStart, self.state.externalBy = nil, nil
   end
   self:OnChange(function() self:UpdateIndicator() end)
+  self:OnChange(function() self:UpdateMinimapDot() end)
   self:OnChange(function() if self.RefreshOptions then self:RefreshOptions() end end)
   local ok, err = pcall(self.CreateIndicator, self)
   if not ok then sayAlways("could not create the recording badge: " .. tostring(err)) end
-  if ns.BuildMinimap then
-    ok, err = pcall(ns.BuildMinimap, self)
-    if not ok then sayAlways("could not create the minimap button: " .. tostring(err)) end
-  end
+  ok, err = pcall(self.CreateMinimapDot, self)
+  if not ok then sayAlways("could not create the minimap dot: " .. tostring(err)) end
   if ns.BuildOptions then
     ok, err = pcall(ns.BuildOptions, self)
     if not ok then sayAlways("could not build the options page: " .. tostring(err)) end
@@ -961,6 +1489,8 @@ function WCL:OnEvent(event, arg1, ...)
     return
   end
   if not self.db then return end
+  if event == "PLAYER_LOGIN" then pcall(self.CreateBroker, self) return end
+  if event == "READY_CHECK" then return self:ReadyCheck() end
   if event == "ENCOUNTER_END" then
     self:OnEncounterEnd((select(4, ...)))
     return
@@ -978,7 +1508,10 @@ function WCL:OnEvent(event, arg1, ...)
     if not self.db.welcomed and not self.welcomeScheduled and C_Timer and C_Timer.After and StaticPopup_Show then
       self.welcomeScheduled = true
       C_Timer.After(4, safe(function()
-        if StaticPopup_Show("WOWCOACH_LOGGER_WELCOME") then self.db.welcomed = true end
+        if self:UsesGamepadUI() then
+          self.db.welcomed = true
+          sayAlways("WowCoach Logger is ready. By default, logging starts in dungeons and raids and stops two minutes after you leave. The minimap light turns red while recording. Type /wowcoach help for more.")
+        elseif StaticPopup_Show("WOWCOACH_LOGGER_WELCOME") then self.db.welcomed = true end
         self.welcomeScheduled = false
       end))
     end
@@ -994,11 +1527,15 @@ for _, event in ipairs({
   "PLAYER_ENTERING_WORLD",
   "ZONE_CHANGED_NEW_AREA",
   "PLAYER_DIFFICULTY_CHANGED",
+  "CHALLENGE_MODE_START",
+  "CHALLENGE_MODE_RESET",
   "PLAYER_ALIVE",
   "PLAYER_UNGHOST",
   "PLAYER_DEAD",
   "PLAYER_REGEN_ENABLED",
   "ENCOUNTER_END",
+  "READY_CHECK",
+  "PLAYER_LOGIN",
   "UPDATE_INSTANCE_INFO",
 }) do
   pcall(events.RegisterEvent, events, event)
@@ -1006,13 +1543,20 @@ end
 
 if WCL.supported and hooksecurefunc then
   pcall(hooksecurefunc, "LoggingCombat", safe(function(on)
-    if on ~= nil then WCL:OnLoggingCombatCalled() end
+    if on ~= nil then WCL:OnLoggingCombatCalled(on) end
   end))
 end
 
 if StaticPopupDialogs then
+  StaticPopupDialogs["WOWCOACH_LOGGER_KEEP"] = {
+    text = "Keep recording until you stop manually? Otherwise the countdown will stop the log.",
+    button1 = "Keep recording",
+    button2 = "Use timer",
+    OnAccept = safe(function(_, data) if data then WCL:KeepRecording(data.token) end end),
+    timeout = 0, hideOnEscape = true, preferredIndex = 3,
+  }
   StaticPopupDialogs["WOWCOACH_LOGGER_ASK"] = {
-    text = "Record a combat log in %s for WowCoach?",
+    text = "Record a combat log in %s?",
     button1 = YES or "Yes",
     button2 = NO or "No",
     OnAccept = safe(function(_, data) WCL:AnswerAsk(data, true) end),
