@@ -552,20 +552,30 @@ end
 
 -- Raid chat, for people without the addon: one moment a line, cut at a comma,
 -- and inside a long part between two letters.
--- short: too many lines with whole headings, so long ones are cut.
+-- short: too many lines with whole headings, so long ones are cut, and groups
+-- that stay where the moment above sent them aren't told again one by one.
 function Plan.ChatLines(plan, names, show, short)
   show = show or function(name) return name end
   local out = { (cut("WowCoach plan: " .. plan.boss, Plan.CHAT_SIZE)) }
+  local before   -- where the groups went at the moment above
   for _, moment in ipairs(plan.moments) do
     local parts, longest = {}, 0
     local function add(part)
       parts[#parts + 1] = part
       longest = math.max(longest, #part)
     end
+    local moves, places = {}, {}
     for _, spot in ipairs(plan.spots) do
       local to = moment.moves[spot]
-      if to and yards(to, spot) >= 1 then add(spot.label .. " moves: " .. Plan.Away(plan, to, true)) end
+      if to and yards(to, spot) >= 1 then
+        moves[#moves + 1] = spot.label .. " moves: " .. Plan.Away(plan, to, true)
+        places[#places + 1] = spot.row .. ":" .. to.x .. ":" .. to.y
+      end
     end
+    places = table.concat(places, " ")
+    if short and #moves > 1 and places == before then moves = { "Groups stay where the last moment sent them" } end
+    before = places
+    for _, move in ipairs(moves) do add(move) end
     for _, job in ipairs(plan.jobs) do
       if job.moment == moment then
         -- One person stands in one place, also with two jobs.
