@@ -1400,6 +1400,7 @@ local function map(parent, width, height, top, bottom, near)
           for _, p in ipairs(all) do
             if p ~= s then
               local px, py = at(p)
+              px, py = px + (p.dx or 0), py + (p.dy or 0)
               local r = p.boss and (near and 15 or 19) or p.ghost and 7 or near and 13 or 15
               covers(px - r, py + r, px + r, py - r)
             end
