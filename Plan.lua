@@ -269,7 +269,16 @@ function Plan.Read(text)
     if job.seat ~= plan.jobs[root].seat then return nil, BROKEN end
     job.key = job.seat or Plan.OPEN .. root
   end
-  for _, job in ipairs(plan.jobs) do job.seat = job.key end
+  -- One person stands in one place at a time: the first one counts.
+  local places = {}
+  for _, job in ipairs(plan.jobs) do
+    job.seat = job.key
+    if job.at then
+      local key = job.seat .. ":" .. job.moment.row
+      places[key] = places[key] or job.at
+      job.at = places[key]
+    end
+  end
   return plan
 end
 
@@ -538,7 +547,7 @@ function Plan.ChatLines(plan, names, show)
   show = show or function(name) return name end
   local out = { (cut("WowCoach plan: " .. plan.boss, Plan.CHAT_SIZE)) }
   for _, moment in ipairs(plan.moments) do
-    local head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 20) .. ")" or "") .. ": "
+    local head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 60) .. ")" or "") .. ": "
     local line, empty = head, true
     local function add(part)
       while part ~= "" do
@@ -617,8 +626,10 @@ local function put(cells, i, value)
 end
 
 -- Cuts at a whole letter, so what is typed always fits.
-function Edit.Words(value) return (cut(clean(value), Plan.MAX_WORDS)) end
-function Edit.Set(cells, i, value, size) put(cells, i, (cut(clean(value), size or Plan.MAX_LABEL))) end
+-- Lines typed below each other stay apart.
+local function typed(value) return clean((tostring(value or ""):gsub("%s*[\r\n]+%s*", " "))) end
+function Edit.Words(value) return (cut(typed(value), Plan.MAX_WORDS)) end
+function Edit.Set(cells, i, value, size) put(cells, i, (cut(typed(value), size or Plan.MAX_LABEL))) end
 
 -- "same" links jobs of one person: the row of the first one.
 local function root(doc, i)
@@ -671,6 +682,11 @@ function Edit.SetSeat(doc, row, seat)
     doc.kept[row] = first   -- the person stays with the others
   end
   link(cells)
+  -- The job's only person goes with it, if the new seat has nobody yet.
+  local from, to = cells[2] ~= "-" and cells[2] or Plan.OPEN .. row, seat ~= "-" and seat or Plan.OPEN .. row
+  local alone = old == row and not first and from ~= to
+  for i, other in ipairs(doc.jobs) do if i ~= row and (other[2] == from or other[2] == to) then alone = false end end
+  if alone then doc.given = { from, to } end
   put(cells, 2, seat)
   -- One person stands in one place at a time: the one they already have.
   for i, other in ipairs(doc.jobs) do
@@ -770,6 +786,11 @@ function Edit.AddGroup(doc) doc.spots[#doc.spots + 1] = { "New group", "0", "14"
 
 -- A role stands with one group.
 function Edit.SetRole(doc, row, role)
+  -- Jobs that stood with the role's old group go along.
+  for i, cells in ipairs(doc.jobs) do
+    local old = doc.spots[tonumber(cells[3]) or 0]
+    if old and (doc.jobs[root(doc, i)][2] or ""):sub(1, 1) == role and not (old[4] or ""):find("[EF]") and (old[4] or ""):find(role, 1, true) then put(cells, 3, "0") end
+  end
   for i, cells in ipairs(doc.spots) do
     if cells[4] ~= "E" and cells[4] ~= "F" then
       local rest = (cells[4] or ""):gsub(role, "")

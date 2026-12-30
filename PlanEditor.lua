@@ -36,10 +36,11 @@ end
 
 -- The names after rows moved. An open job is called by its row: where says which
 -- row it has now. Every other seat keeps its name.
-local function moved(names, where)
+-- given: the one seat whose job, with its person, went to another.
+local function moved(names, where, given)
   local out = {}
   for seat, name in pairs(names or {}) do
-    local at = seat
+    local at = given and seat == given[1] and given[2] or seat
     if Plan.IsOpen(seat) and where then
       local to = where[tonumber(seat:sub(2))]
       at = to and Plan.OPEN .. to
@@ -83,16 +84,16 @@ function UI:Change(fn)
     return
   end
   if plan.text == self.plan.text then return end
-  self:Before(doc.kept)
-  if doc.kept and last(plan) then last(plan, moved(last(plan), doc.kept)) end
-  self:Use(plan, moved(self.names, doc.kept))
+  self:Before(doc.kept, nil, doc.given)
+  if (doc.kept or doc.given) and last(plan) then last(plan, moved(last(plan), doc.kept, doc.given)) end
+  self:Use(plan, moved(self.names, doc.kept, doc.given))
   return true
 end
 
 -- For Undo: the plan and who had what. kept: where each open job went.
-function UI:Before(kept, other)
+function UI:Before(kept, other, given)
   self.history = self.history or {}
-  table.insert(self.history, { text = self.plan.text, names = moved(self.names), last = moved(last(self.plan)), kept = kept, other = other })
+  table.insert(self.history, { text = self.plan.text, names = moved(self.names), last = moved(last(self.plan)), kept = kept, other = other, given = given })
   if #self.history > UNDO then table.remove(self.history, 1) end
 end
 
@@ -111,7 +112,8 @@ function UI:Picked(seat, name)
   for i = #(self.history or {}), 1, -1 do
     local was, from = self.history[i], seat
     if was.other then return end
-    if Plan.IsOpen(seat) and was.kept then
+    if was.given and seat == was.given[2] then from = was.given[1]
+    elseif Plan.IsOpen(seat) and was.kept then
       from = nil
       for old, new in pairs(was.kept) do if Plan.OPEN .. new == seat then from = Plan.OPEN .. old end end
     end

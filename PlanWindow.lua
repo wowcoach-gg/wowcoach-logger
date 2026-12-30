@@ -220,7 +220,8 @@ function UI.Carry(from, to, names)
   local function what(plan, seat)
     local all = {}
     for i, job in ipairs(Plan.JobsOf(plan, seat)) do
-      all[i] = table.concat({ job.moment.title, job.moment.when, job.label, job.hint, job.roles or "", job.at and job.at.x .. ":" .. job.at.y or "" }, "\n")
+      all[i] = table.concat({ job.moment.title, job.moment.when, job.label, job.hint, job.roles or "",
+        job.spot and job.spot.label .. ":" .. job.spot.x .. ":" .. job.spot.y or "", job.at and job.at.x .. ":" .. job.at.y or "" }, "\n")
     end
     return table.concat(all, "\n\n")
   end
@@ -311,7 +312,7 @@ function UI:RaidChanged()
     self.names = Plan.Fill(self.plan, self.raid, before, db().last[tostring(self.plan.encounter)])
     self:Refresh()
     local changes = Plan.Changes(self.plan, before, self.names, function(name) return self:Say(name) end)
-    if #changes == 0 and self.counted and not self:Behind() then self:ShowHave()
+    if #changes == 0 and self.counted and self.main and self.main:IsShown() and not self:Behind() then self:ShowHave()
     elseif #changes > 0 then self:Status(table.concat(changes, " ", 1, math.min(3, #changes)) .. (#changes > 3 and " And " .. (#changes - 3) .. " more." or "")) end
   end
 end
@@ -419,8 +420,9 @@ function UI:LeftGroup()
     self.job, self.sending, self.held = nil, false, false
     if self.out then self:Status("You left the group, so the plan was not sent.") end
   end
-  self.out, self.owed, self.repeated, self.repeating, self.cardWaiting = nil, nil, nil, false, false
-  self.waiting, self.wants, self.wanted, self.taken = {}, {}, {}, {}
+  self.out, self.owed, self.cardWaiting = nil, nil, false
+  self.waiting, self.wants, self.taken = {}, {}, {}
+  if self.counted then self:Status("") end
   db().sent = nil
   if self.mine then self.mine.over = true end
   -- What was on the screen for that group goes with it.
@@ -531,32 +533,32 @@ end
 function UI:Repeat(which)
   local mine = self.mine
   if not mine or not mine.parts or mine.over then return end
-  self.wanted = self.wanted or {}
+  mine.wanted = mine.wanted or {}
   -- One piece goes out again at most every ten seconds, whoever asks for it.
   mine.again = mine.again or {}
   for i in which:gmatch("%d+") do
     i = tonumber(i)
-    if mine.parts[i] and GetTime() - (mine.again[i] or -AGAIN) >= AGAIN / 2 then self.wanted[i] = true end
+    if mine.parts[i] and GetTime() - (mine.again[i] or -AGAIN) >= AGAIN / 2 then mine.wanted[i] = true end
   end
-  if which == "" and GetTime() - (self.repeated or -AGAIN) >= AGAIN then
-    self.repeated = GetTime()
-    for i in ipairs(mine.parts) do self.wanted[i] = true end
+  if which == "" and GetTime() - (mine.repeated or -AGAIN) >= AGAIN then
+    mine.repeated = GetTime()
+    for i in ipairs(mine.parts) do mine.wanted[i] = true end
   end
-  if self.repeating then return end
-  self.repeating = true
+  if mine.repeating then return end
+  mine.repeating = true
   local party = self.party
   local function go()
     if self.party ~= party then return end
     -- A plan on its way goes first, and nothing is sent in a fight.
     if self.sending or inFight() then return after(3, go) end
-    self.repeating = false
+    mine.repeating = false
     local lines = {}
     if self.mine == mine and mayLead() then
       for i, part in ipairs(mine.parts) do
-        if self.wanted[i] then lines[#lines + 1], mine.again[i] = part, GetTime() end
+        if mine.wanted[i] then lines[#lines + 1], mine.again[i] = part, GetTime() end
       end
     end
-    self.wanted = {}
+    mine.wanted = {}
     if #lines == 0 then return end
     local many = mine.many
     if not many or GetTime() - many.at > 300 then many = { n = 0, at = GetTime() }; mine.many = many end
@@ -579,10 +581,11 @@ function UI:Ask(again)
     -- One is coming in: look again later, in case it breaks off.
     if Plan.Coming(self.waiting, GetTime()) then return after(Plan.WAIT, function() self:Ask(again) end) end
     local ok, result
-    if not inFight() then ok, result = pcall(sendPart, "Q") end
+    if not inFight() then ok, result = pcall(sendPart, "Q:" .. UI.token) end
     if inFight() or ok and result == "wait" then return after(HOLD, function() self:Ask(again) end) end
-    -- Once more, in case the question got lost.
-    if not again then after(12, function() self:Ask(true) end) end
+    -- Once more, in case the question or the answer got lost. The sender repeats
+    -- a whole plan only every AGAIN seconds.
+    if not again then after(AGAIN, function() self:Ask(true) end) end
   end)
 end
 
@@ -600,12 +603,16 @@ function UI:Post()
   local lines = Plan.ChatLines(self.plan, self.names, function(name) return self:Say(name) end)
   if #lines > Plan.MAX_LINES then return self:Status("This would be " .. #lines .. " lines in chat. Shorten the notes, or send it with “Show everyone their job”.") end
   self.surePost = nil
+  -- Next week the same people again: exactly those that were posted.
+  local key, posted = tostring(self.plan.encounter), {}
+  for seat, name in pairs(self.names) do posted[seat] = name end
+  local before = db().last[key]
   local chat = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
   return self:Queue(lines, function(line)
     if locked() then return "wait" end
     if chat(line, channel()) == false then return false end
   end, function(how)
-    if how == "all" then self:Remember() end   -- next week the same people again
+    if how == "all" and db().last[key] == before then db().last[key] = posted end
     self:Status(how == "all" and "Posted in " .. channel():lower() .. " chat." or how == "fight" and "A fight started, so the rest was not posted."
       or how == "changed" and "Posting stopped, because the plan, the group or your rank changed. Raid chat may name old jobs."
       or "The game refused the rest of the lines.")
@@ -621,7 +628,7 @@ function UI:ShowHave()
   if self.sending then return end
   if self:Behind() then return self:Status("You changed the plan. The raid still has the old one until you send it.") end
   local mine, have, read, missing = self.mine, 0, 0, {}
-  if not mine or not mine.have then return end
+  if not mine or not mine.have or mine.over then return end
   for _, person in ipairs(self.raid) do
     if mine.have[person.name] then have = have + 1 end
     if mine.said[person.name] then read = read + 1 end
@@ -726,15 +733,20 @@ function UI:OnMessage(prefix, message, where, sender)
     return
   end
   -- Whoever sent our plan reloaded and doesn't know any more who has it.
-  if message == "Q" and self.mine and self.mine.told and self.mine.from.by == sender and GetTime() - (self.mine.toldAgain or -60) >= 60 then
+  -- One answer for each of their reloads.
+  local asking = message:match("^Q:?(%w*)$")
+  if asking and self.mine and self.mine.told and self.mine.from.by == sender and self.mine.toldAgain ~= asking then
     local mine, party = self.mine, self.party
-    mine.toldAgain = GetTime()
+    mine.toldAgain = asking
     after(math.random() * 5, function() if self.mine == mine then answer(mine.read and "R" or "G", mine.id, nil, party) end end)
   end
-  if lost or message == "Q" then
+  if lost or asking then
     if self:RankOf(sender) and self.mine and (not lost or self.mine.from.id == lost) then
       -- Whoever asks has no card right now.
-      if self.mine.have then self.mine.have[sender], self.mine.said[sender] = nil, nil end
+      if self.mine.have then
+        self.mine.have[sender], self.mine.said[sender] = nil, nil
+        if self.counted and self.main and self.main:IsShown() then self:ShowHave() end
+      end
       -- A real addon asks three times at most; a few more are for reloads.
       local asks = self.mine.asks or {}
       self.mine.asks = asks
@@ -808,7 +820,8 @@ function UI:ShowMine()
   local mine = self.mine
   local whole = stamp(mine.plan, mine.names)
   -- The seat too: the same words can mean another place.
-  local own = mine.plan.text .. tostring((Plan.SeatOf(mine.names, me()))) .. "\n" .. table.concat(self:CardLines(mine.plan, mine.names, me()), "\n")
+  local lines, seat, spot = self:CardLines(mine.plan, mine.names, me())
+  local own = table.concat({ mine.plan.text, tostring(seat), spot and spot.label .. ":" .. spot.x .. ":" .. spot.y or "", table.concat(lines, "\n") }, "\n")
   self.arriving = not (self.card and self.card:IsShown() and not self.card.unasked)
   local quiet = own == self.readOwn and whole ~= self.readWhole and not (self.card and self.card:IsShown())
   local shown = quiet or self:ShowOwn(mine.plan, mine.names, mine.id)
@@ -829,6 +842,7 @@ end
 function UI:ShowDraft()
   local mine = self.mine
   if not self.plan then return end
+  if mine and mine.over then mine = nil end
   if mine and stamp(mine.plan, mine.names) == stamp(self.plan, self.names) then return self:ShowOwn(mine.plan, mine.names, mine.id) end
   return self:ShowOwn(self.plan, self.names, nil, mine and "Not what the raid has" or "Not sent yet")
 end
@@ -1264,36 +1278,32 @@ local function map(parent, width, height, top, bottom, near)
     end
     -- "Go to 1 on the map": then every number is a place, no group shows how
     -- many it is. Where two numbers would cover each other, a dot marks the real
-    -- place, and its number stands beside it with a line. Places that are the
-    -- same to the eye are one marker with all numbers.
+    -- place, and its number stands beside it with a line.
     local numbers = {}
     for i = #all, 1, -1 do if all[i].number then table.insert(numbers, 1, table.remove(all, i)) end end
     for i = 1, #numbers do
       local s = numbers[i]
-      local with
-      for _, other in ipairs(all) do if (other.number or other.point) and apart(s, other) < 7 then with = other.whose or other break end end
-      if with then with.count = with.count .. ", " .. s.count
-      else
-        local x, y = at(s)
-        local function free(px, py)
-          for _, other in ipairs(all) do
-            if other.number or other.point then
-              local ox, oy = at(other)
-              ox, oy = ox + (other.dx or 0), oy + (other.dy or 0)
-              if (ox - px) ^ 2 + (oy - py) ^ 2 < (other.point and 15 or 23) ^ 2 then return false end
-            end
-          end
-          return true
+      for k, other in ipairs(numbers) do s.close = s.close or k ~= i and apart(s, other) < 26 or nil end
+      if s.close then all[#all + 1] = { label = "", x = s.x, y = s.y, point = true } end
+    end
+    local function free(px, py)
+      for _, other in ipairs(all) do
+        if other.number or other.point then
+          local ox, oy = at(other)
+          ox, oy = ox + (other.dx or 0), oy + (other.dy or 0)
+          if (ox - px) ^ 2 + (oy - py) ^ 2 < (other.point and 15 or 23) ^ 2 then return false end
         end
-        if not free(x, y) then
-          for try = 0, 23 do
-            local angle, far = (try % 12) * math.pi / 6, try < 12 and 24 or 36
-            local dx, dy = math.cos(angle) * far, math.sin(angle) * far
-            if not s.dx and x + dx > 12 and x + dx < width - 12 and y + dy < -top - 12 and y + dy > -height + (near and 36 or 12) and free(x + dx, y + dy) then s.dx, s.dy = dx, dy end
-          end
-          if s.dx then
-            all[#all + 1] = { label = "", x = s.x, y = s.y, point = true, whose = s }
-          end
+      end
+      return true
+    end
+    for _, s in ipairs(numbers) do if not s.close then all[#all + 1] = s end end
+    for _, s in ipairs(numbers) do
+      if s.close then
+        local x, y = at(s)
+        for try = 0, 47 do
+          local angle, far = (try % 12) * math.pi / 6, 24 + 12 * math.floor(try / 12)
+          local dx, dy = math.cos(angle) * far, math.sin(angle) * far
+          if not s.dx and x + dx > 12 and x + dx < width - 12 and y + dy < -top - 12 and y + dy > -height + (near and 36 or 12) and free(x + dx, y + dy) then s.dx, s.dy = dx, dy end
         end
         all[#all + 1] = s
       end
@@ -1465,7 +1475,7 @@ local function pager(c, width)
       drawn = drawn or mark.moment == self.step
       ahead = ahead or mark.moment > self.step
     end
-    bar.text:SetText((moment and moment.title or "Setup") .. "  |cff9a9ca6" .. self.step + 1 .. " of " .. #plan.moments + 1 .. "|r")
+    bar.text:SetText((moment and moment.title .. (moment.when ~= "" and " " .. moment.when or "") or "Setup") .. "  |cff9a9ca6" .. self.step + 1 .. " of " .. #plan.moments + 1 .. "|r")
     for i, b in ipairs(bar.arrows) do
       local color = i == 2 and ahead and ORANGE or GREY
       b.sign:SetTextColor(color[1], color[2], color[3])
@@ -2012,7 +2022,7 @@ function UI:Refresh()
 end
 
 function UI:Show()
-  if inFight() then return say("the raid plan opens after the fight.") end
+  if inFight() then self.wish = "plan" return say("the raid plan opens after the fight.") end
   self.leading = true
   if not self.plan and db().text then self:Open(db().text) end
   local ok, err = pcall(function() self:Build():Show() end)
@@ -2055,7 +2065,7 @@ function UI:CardLines(plan, names, name)
     lines[1] = spot and "No job of your own. Your place: " .. spot.label or "No job of your own. Stand with your group on the map."
   end
   for _, moment in ipairs(plan.moments) do
-    local head = "|cffff8000" .. moment.title .. "|r  "
+    local head = "|cffff8000" .. moment.title .. (moment.when ~= "" and " " .. moment.when or "") .. "|r  "
     for _, job in ipairs(jobs) do
       if job.moment == moment then
         lines[#lines + 1] = head .. job.label .. (job.hint ~= "" and ". " .. job.hint or "") .. (goes[moment] and ". " .. goes[moment] or "")
@@ -2180,7 +2190,15 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   c:SetHeight(above + shown + 72)
   -- For Pad.lua: a card nobody opened leaves the controller's buttons alone.
   c.unasked = self.arriving or nil
-  if self.press then self:Cancel() end   -- nothing goes on being drawn behind it
+  -- Nothing goes on behind it: no half drawing, no open list of seats.
+  if self.press then
+    self:Cancel()
+    if self.main and self.main:IsShown() then self:Refresh() end
+  end
+  local editor = self.main and self.main.editor
+  if editor and id then
+    for _, one in ipairs({ editor.seats or false, editor.out or false }) do if one then one:Hide() end end
+  end
   c:Show()
   if ns.Pad then ns.Pad:Wake() end
   if self.main and self.main.people then self.main.people:Hide() end
@@ -2250,9 +2268,14 @@ function UI:FightEnded()
     local kind, id = self.owed:match("^(%u):(.+)$")
     self.owed = nil
     -- Not forty answers in the moment a fight ends.
-    after(math.random() * 2, function() answer(kind, id) end)
+    local party = self.party
+    after(math.random() * 2, function() answer(kind, id, nil, party) end)
   end
   self:ShowWaiting()
+  -- What they asked for during the fight.
+  local wish = self.wish
+  self.wish = nil
+  if wish then self:Command(wish) end
 end
 
 function UI:ShowWaiting()
@@ -2265,7 +2288,7 @@ end
 -- plan needs and says in your own chat what works. In a group it also sends one
 -- message to the group's addons and waits for it to come back.
 function UI:SelfCheck()
-  if inFight() then return say("the check runs after the fight.") end
+  if inFight() then self.wish = "plancheck" return say("the check runs after the fight.") end
   local function row(what, ok, detail)
     sayLater((ok and "|cff5cd99aworks|r  " or "|cffff6655doesn't work|r  ") .. what .. (detail and ": " .. tostring(detail) or ""))
   end
@@ -2321,7 +2344,7 @@ function UI:Command(command)
     self:SelfCheck()
   elseif command == "myjob" then
     if not self.mine or self.mine.over then say("nobody has sent a plan yet.")
-    elseif inFight() then say("your card opens after the fight.")
+    elseif inFight() then self.wish = "myjob" say("your card opens after the fight.")
     else self:ShowOwn(self.mine.plan, self.mine.names, self.mine.id) end
   else
     return false
@@ -2365,6 +2388,7 @@ function UI:Picked() end
 
 local events = CreateFrame("Frame")
 UI.eventFrame = events
+UI.token = tostring(math.random(1, 99999999))   -- another one after every reload
 local HANDLERS = {
   CHAT_MSG_ADDON = function(...) UI:OnMessage(...) end,
   GROUP_ROSTER_UPDATE = function()

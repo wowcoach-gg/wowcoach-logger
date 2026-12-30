@@ -1400,7 +1400,7 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   assert(counts() == "14 You, Tank, Close", counts())
   -- With places to go to, every number on the map is one of them.
   main.map:Draw(plan, plan.spots[3], nil, { { number = 1, x = 0, y = 8 }, { number = 2, x = 1, y = 8 } })
-  assert(counts() == "1, 2 ", counts())
+  assert(counts() == "1 |2 ", counts())
   -- Your own card opens wholly in front of the window, which goes dark; a click
   -- beside the card closes it.
   local layers = {}
@@ -1862,6 +1862,66 @@ test("another addon's stop never skips the question", function()
   assert(not world.logging and world.starts == 0)
 end)
 
+test("what others did is settled by the game's first answer, where it happened", function()
+  local function four() advance(20); for i = 1, 4 do world.calls[i] = world.time end end
+  -- Off in one dungeon, and a normal look in the next one finds out first.
+  local WCL = deadmines(); advance(20); limit(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  advance(10); from(CHAT, off); assert(not world.logging)
+  enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD"); advance(30)
+  assert(world.logging and WCL.state.startedByUs and not WCL:Remembers("manualOff", "party:33"))
+  -- Another addon's stop, found out by a normal look: undone after the usual wait, and said.
+  WCL = deadmines(); advance(20); limit(); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  advance(10); from(VIGIL, off); advance(1.5); WCL.fire("ZONE_CHANGED_NEW_AREA")
+  assert(WCL.reclaimPending and not world.logging); advance(5); assert(world.logging and countChat("turned combat logging off") == 1)
+  -- Off by hand and on by another addon before we could look: theirs.
+  WCL = deadmines(); four(); from(CHAT, off); assert(WCL.outside)
+  world.calls = {}; from(VIGIL, on); advance(12); assert(world.logging and not WCL.state.startedByUs)
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(200); assert(world.logging, "theirs goes on")
+  -- Commands right after somebody else's call.
+  WCL = load(); WCL.fire("PLAYER_ENTERING_WORLD"); four(); from(VIGIL, on); assert(world.logging)
+  WCL:Slash("stop"); advance(40); assert(not world.logging, "stopped as soon as it can be")
+  WCL = deadmines(); four(); from(CHAT, off); WCL:Slash("start"); advance(40); assert(world.logging and WCL:IsLogging())
+  -- The player's stop while our restart waits, and over a reload.
+  WCL = load(nil, function() world.inCombat, world.advanced = true, "0" end)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD"); advance(20); limit()
+  world.inCombat = false; WCL.fire("PLAYER_REGEN_ENABLED"); advance(10); from(CHAT, off); advance(60)
+  assert(not world.logging, "they turned it off")
+  WCL = deadmines(); four(); from(CHAT, off); assert(WCL.state.stopSeen)
+  WCL = load(_G.WowCoachDB, function() enter("party", "The Deadmines", 36) end, false, _G.WowCoachCharDB)
+  WCL.fire("PLAYER_ENTERING_WORLD", false, true); advance(30); assert(not world.logging)
+end)
+
+test("a yes is for one place and one visit", function()
+  local ask = "WOWCOACH_ASK"
+  local function yes(WCL) WCL:AnswerAsk({ key = WCL.askingKey }, true); assert(world.logging) end
+  -- A restart that waits while the player switches to "only by hand".
+  local WCL = load({ stopWhen = "never" }, function() world.inCombat, world.advanced = true, "0" end)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD"); advance(20)
+  for i = 1, 4 do world.calls[i] = world.time end
+  world.inCombat = false; WCL.fire("PLAYER_REGEN_ENABLED"); assert(not world.logging)
+  WCL.db.mode = "off"; advance(60); assert(not world.logging)
+  -- The next visit to the same place, with a log that kept running.
+  WCL = load({ mode = "ask", stopWhen = "never" }); enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD"); yes(WCL)
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(1200); enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD"); advance(15)
+  assert(not WCL.state.run.agreed); from(VIGIL, off); advance(15); assert(not world.logging)
+  -- A yes in the open world lasts when another addon turns the log off.
+  WCL = load({ mode = "ask" }); WCL.db[WCL.CONTEXT_SETTING.none] = true; WCL.fire("PLAYER_ENTERING_WORLD"); yes(WCL)
+  advance(15); from(VIGIL, off); advance(5); assert(world.logging)
+  -- Another addon's own log ends: now it is time to ask.
+  WCL = load({ mode = "ask" }); from(VIGIL, on); enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD"); advance(15)
+  assert(#popups(ask) == 0); from(VIGIL, off); advance(5); assert(#popups(ask) > 0 and not world.logging)
+  -- Starting outside says nothing about the dungeon.
+  WCL = deadmines(); WCL:Slash("stop"); leave(); WCL.fire("PLAYER_ENTERING_WORLD"); WCL:Slash("start"); assert(world.logging)
+  assert(WCL:Remembers("manualOff", "party:36"))
+  -- Changed to "ask" while another addon's stop is being undone.
+  WCL = deadmines(); advance(20); from(VIGIL, off); assert(WCL.reclaimPending); WCL.db.mode = "ask"; advance(15); assert(not world.logging)
+  -- Refused in a dungeon and outside: said once each.
+  WCL = deadmines(); WCL.db[WCL.CONTEXT_SETTING.none] = true; WCL:Slash("stop"); leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(15)
+  WCL:Slash("stop"); world.chat = {}
+  for _ = 1, 5 do advance(5); WCL.fire("ZONE_CHANGED_NEW_AREA") end
+  assert(countChat("not recording") <= 1, countChat("not recording"))
+end)
+
 local function planText(ns, body) return body .. "~" .. ns.Plan.Check(body) end
 
 test("plans: who is seated, and which plan counts", function()
@@ -2138,6 +2198,9 @@ test("places to go to are marked where they are, with every number readable", fu
       return #badges
     end
     look({ -20, -18, -16, -14, 14, 16, 18, 20 })
+    -- The same on a raider's card, where the map is small.
+    UI:ShowDraft(); local big = map
+    map = UI.card.map; assert(look({ -2, 2, 65 }) == 3); map = big
     look({ 5, 5.1, 5.2 })   -- the same to the eye: one marker, all numbers
     -- Two sides of the boss are never one place, also on the small map.
     map.scale = nil
@@ -2165,6 +2228,8 @@ test("jobs: everybody who can is used, one person stands in one place, chat says
   local doc = P.Edit.Open(read("Pull,,,", "1,R1,0,One,,,,,,-10:0;1,R2,0,Two,,,,,,10:0").text)
   P.Edit.SetSeat(doc, 2, "R1"); plan = assert(P.Read(P.Edit.Text(doc)))
   assert(plan.jobs[1].at.x == -10 and plan.jobs[2].at.x == -10)
+  doc = P.Edit.Open(read("Pull,,,", "1,R1,0,One,,,,,,-10:0;1,R2,0,Two,,,,,,10:0").text)
+  P.Edit.SetSeat(doc, 1, "R2"); assert(P.Read(P.Edit.Text(doc)).jobs[1].at.x == 10, "the place they already had")
   P.Edit.MovePerson(doc, 2, 5, 5); plan = assert(P.Read(P.Edit.Text(doc)))
   assert(plan.jobs[1].at.x == 5 and plan.jobs[2].at.x == 5)
   -- Yards are from the enemy that is named, and a moment says when it is.
@@ -2219,6 +2284,106 @@ test("sending: the same order for all, counts after a reload, pieces lost in a p
     assert(UI.main.status:GetText():find("0 pressed", 1, true), UI.main.status:GetText())
     -- A new login: maybe another group.
     assert(WowCoachPlanDB.sent); fire("PLAYER_ENTERING_WORLD", true, false); assert(not WowCoachPlanDB.sent)
+  end)
+end)
+
+test("editing: roles take their jobs along, lines stay apart, a job keeps its person", function()
+  inRaid(function(UI, P, text, fire, count, ns)
+    assert(loadfile(ADDON_DIR .. "PlanEditor.lua"))("WowCoach", ns)
+    local function open(spots, moments, jobs)
+      WowCoachPlanDB = nil; UI:Show()
+      local plan = assert(UI:Open(planText(ns, "WC1~1~1~Test Boss~0.0.0.2~" .. spots .. "~~" .. moments .. "~" .. jobs))); UI:Refresh()
+      return plan
+    end
+    open("Boss,0,0,E;Stack,0,8,THMR;Far,0,-20,", "Wave,,,", "1,R1,2,Go,,;1,R2,3,Stay,,")
+    UI:Change(function(doc) P.Edit.SetRole(doc, 3, "R") end)
+    assert(P.SpotOf(UI.plan, "R1").label == "Far" and P.SpotOf(UI.plan, "R2").label == "Far")
+    UI:Change(function(doc) P.Edit.Set(doc.moments[1], 3, "Soak group 1\n2 healers stay out") end)
+    assert(UI.plan.moments[1].note == "Soak group 1 2 healers stay out", UI.plan.moments[1].note)
+    -- Text saved before with two places for one person at one moment.
+    local plan = open("Boss,0,0,E;All,0,8,THMR", "Wave,,,", "1,R1,0,A,,,,,,-10:0;1,R1,0,B,,,,,,30:0")
+    assert(plan.jobs[1].at.x == -10 and plan.jobs[2].at.x == -10)
+    -- The only person of an open job goes with it to a seat, and Undo keeps a later choice.
+    open("Boss,0,0,E;All,0,8,THMR", "Wave,,,", "1,-,0,One,,")
+    UI:Pick("J1", "Rai Der"); UI:Change(function(doc) P.Edit.SetSeat(doc, 1, "R1") end)
+    assert(UI.names.R1 == "Rai Der", tostring(UI.names.R1))
+    UI:Pick("R1", "Lea Der"); UI:Undo(); assert(UI.names.J1 == "Lea Der", tostring(UI.names.J1))
+    -- Long times stay different in chat.
+    plan = open("Boss,0,0,E;All,0,8,THMR", "Wave,When the boss reaches 75%,,;Wave,When the boss reaches 25%,,", "1,R1,0,Kick,,;2,R1,0,Kick,,")
+    local chat = table.concat(P.ChatLines(plan, {}), "\n"); assert(chat:find("75%%") and chat:find("25%%"), chat)
+    -- A raider reads the time too.
+    assert(UI:CardLines(plan, { R1 = "Test Player" }, "Test Player")[1]:find("75%%"))
+    -- The same words for two groups are two jobs.
+    local two = open("Boss,0,0,E;Left,-10,0,THMR;Right,10,0,", "Wave,,,", "1,-,2,Soak,,;1,-,3,Soak,,")
+    UI:Pick("J1", "Lea Der"); UI:Pick("J2", "Rai Der")
+    UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); UI:StartOver()
+    assert(UI.names.J2 == "Rai Der" and UI.names.J1 ~= "Rai Der", tostring(UI.names.J1))
+  end)
+end)
+
+test("groups: nothing crosses over, counts are true, wishes in a fight come true after it", function()
+  inRaid(function(UI, P, text, fire, count, ns)
+    assert(loadfile(ADDON_DIR .. "PlanEditor.lua"))("WowCoach", ns)
+    local plan = P.Read(text)
+    local function msg(m, who) UI:OnMessage("WOWCOACHPLAN", m, "RAID", who or "Lea-Der") end
+    local function recv(n, names) for _, m in ipairs(P.Pack(plan, names or {}, P.NewId(n, GetServerTime(), "Lea Der"))) do msg(m) end end
+    fire("GROUP_ROSTER_UPDATE")
+    -- The confirmation that waited for the end of a fight, and another group.
+    recv(1); world.inCombat = true; fire("PLAYER_REGEN_DISABLED"); advance(3); assert(UI.owed)
+    UI:Command("myjob"); world.inCombat = false; fire("PLAYER_REGEN_ENABLED"); assert(UI.card.shown, "their card, as they asked")
+    fire("GROUP_LEFT", 1); fire("GROUP_ROSTER_UPDATE"); advance(5); assert(count("^G:") == 0)
+    -- The leader's own preview doesn't answer for an old plan either.
+    recv(2, { R1 = "Test Player" }); UI:Show(); assert(UI:Open(text)); UI.names = { R1 = "Test Player" }
+    fire("GROUP_LEFT", 1); UI:ShowDraft(); assert(not UI.card.planId); UI.card:Hide()
+    fire("GROUP_ROSTER_UPDATE")
+    -- Two reloads of the sender: two answers.
+    recv(3); advance(5); world.sent = {}
+    msg("Q:1"); msg("Q:1"); advance(8); msg("Q:2"); advance(8); assert(count("^G:") == 2, count("^G:"))
+    -- Nobody writes counts into the chat of a leader whose window is closed.
+    world.rank = { 2, 1, 0 }; fire("GROUP_ROSTER_UPDATE"); UI:Show(); UI:Open(text); UI:Refresh()
+    UI:Send(); if not UI.sending then UI:Send() end
+    advance(15); msg("G:" .. UI.mine.from.id); assert(UI.counted)
+    UI.main:Hide(); local said = #world.chat
+    for _ = 1, 5 do fire("GROUP_ROSTER_UPDATE") end
+    assert(#world.chat == said)
+    -- Whoever asks for the plan again has none right now.
+    UI.main:Show(); UI:ShowHave(); assert(UI.main.status:GetText():find("2 of 3", 1, true)); msg("Q:9")
+    assert(UI.main.status:GetText():find("1 of 3", 1, true))
+    -- An older repeat that waits doesn't swallow what the new plan is asked for.
+    UI:Send(); if not UI.sending then UI:Send() end
+    local out = UI.out; msg("N:" .. out.from.id .. ":1"); advance(30); assert(count("^P:" .. out.from.id .. ":1:") == 2)
+    -- Posted, and somebody leaves in the last moment: next week as it was posted.
+    local names = {}; for seat, name in pairs(UI.names) do names[seat] = name end
+    UI:Post(); if not UI.sending then UI:Post() end
+    local lines = #P.ChatLines(UI.plan, UI.names, function(n) return n end); world.last = nil
+    for _ = 1, 400 do if count("^chat") >= lines then break end advance(0.1) end
+    UI.names = {}; advance(5)
+    for seat, name in pairs(names) do assert(WowCoachPlanDB.last["1"][seat] == name) end
+    -- A card over a drag: the map shows the plan again, and no list stays open.
+    UI:Refresh(); UI:Edit(true); UI.main.editor.seats:Show()
+    UI.press = { points = {}, moved = true, group = 1, x = 0, y = 0 }; local drawn
+    local draw = UI.main.map.Draw; UI.main.map.Draw = function(m, shown, ...) drawn = shown; return draw(m, shown, ...) end
+    advance(400); recv(4); assert(UI.card.shown and drawn == UI.plan and not UI.press)
+    UI.card:Hide(); UI.main.editor.seats:Show(); advance(5); recv(5, { R1 = "Test Player" })
+    assert(UI.card.shown and not UI.main.editor.seats.shown)
+    -- Another group: no count of the last one.
+    UI:ShowHave(); UI.counted = true; UI.main.status:SetText("3 of 3 have the plan"); fire("GROUP_LEFT", 1)
+    assert(UI.main.status:GetText() == "")
+    assert(UI.token and #UI.token > 0)
+  end)
+end)
+
+test("a new place under the same job opens the card", function()
+  inRaid(function(UI, P, text, fire, count, ns)
+    fire("GROUP_ROSTER_UPDATE")
+    local role = "HEALER"
+    _G.UnitGroupRolesAssigned = function() return role end
+    local plan = assert(P.Read(planText(ns, "WC1~1~1~Test Boss~0.0.0.2~Boss,0,0,E;West,-10,0,H;East,10,0,TMR~~Pull,,,~1,-,0,Soak,,TH;1,R1,0,Kick,,")))
+    local function send(n, names) for _, m in ipairs(P.Pack(plan, names, P.NewId(n, GetServerTime(), "Lea Der"))) do UI:OnMessage("WOWCOACHPLAN", m, "RAID", "Lea-Der") end end
+    send(1, { J1 = "Test Player", R1 = "Rai Der" }); UI.card:Hide(); advance(5); role = "TANK"
+    send(2, { J1 = "Test Player", R1 = "Lea Der" }); local shown = UI.card.shown
+    _G.UnitGroupRolesAssigned = nil
+    assert(shown)
   end)
 end)
 

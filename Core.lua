@@ -133,6 +133,8 @@ local function validState(saved)
   if not isNumber(state.stopDue) then state.stopDue = nil end
   if type(state.externalBy) ~= "string" then state.externalBy = nil end
   if type(state.stopAsked) ~= "string" then state.stopAsked = nil end
+  if type(state.stopSeen) ~= "string" then state.stopSeen = nil end
+  if state.worldAgreed ~= true then state.worldAgreed = nil end
   return state
 end
 WCL.ValidState = validState
@@ -147,6 +149,8 @@ WCL.askingKey = nil
 WCL.logging = false         -- last known state of the game's combat log
 WCL.limitedUntil = nil      -- the game is refusing LoggingCombat calls until then
 WCL.retry = nil             -- what to do once it answers again
+WCL.outside = nil           -- what others did to the log since the game last answered
+WCL.turn = 0                -- counts how often that changed something
 WCL.reclaimPending = nil    -- { key, by, run } while waiting to turn a log back on
 WCL.reclaimedKey = nil      -- place where we already turned it back on once
 WCL.advancedNoticeShown = false
@@ -227,6 +231,13 @@ end
 -- One call to the game: true, false, or nil when it's over the limit.
 function WCL:CallGame(...)
   if not self.supported then return nil end
+  if self.outside and select("#", ...) > 0 then
+    -- First find out what somebody else did, then look again: maybe there is
+    -- nothing of ours to switch any more.
+    self:CallGame()
+    self.waitSaid = true
+    return nil
+  end
   self.unsure = true   -- until it answers, the last answer may be out of date
   if self.limitedUntil and now() < self.limitedUntil then return nil end
   self.selfCall = true
@@ -242,6 +253,11 @@ function WCL:CallGame(...)
   local on = result and true or false
   if on ~= self.logging then self.outsideSince, self.longLogReminded = nil, false end
   self.logging, self.known, self.unsure = on, true, false
+  local outside = self.outside
+  if outside then
+    self.outside = nil
+    self:Resolve(on, outside)
+  end
   return on
 end
 
@@ -375,9 +391,8 @@ function WCL:Remembers(slot, key)
   return true
 end
 
-function WCL:ForgetAnswers()
-  local state = self.state
-  state.declined, state.manualOff, state.declinedWorld, state.manualOffWorld = nil, nil, nil, nil
+function WCL:ForgetAnswers(key)
+  self.state[slotOf("declined", key)], self.state[slotOf("manualOff", key)] = nil, nil
 end
 
 -- Remembered answers end when the player enters a different instance, or comes
@@ -398,7 +413,8 @@ function WCL:TrackVisit(instanceType, key)
     return
   end
   local fresh = state.outsideAliveAt and clock() - state.outsideAliveAt >= self.FRESH_VISIT_SECONDS
-  state.outsideAliveAt = nil
+  state.outsideAliveAt, state.worldAgreed = nil, nil
+  if fresh and state.run and state.run.key == key then self:FinishRun("run finished") end   -- the last visit's
   for _, slot in ipairs({ "declined", "manualOff" }) do
     local m = state[slot]
     if m and (m.key ~= key or fresh) then state[slot] = nil end
@@ -474,11 +490,16 @@ function WCL:CheckRunningAdvanced()
 end
 
 -- Off and on again, so the log's header has the new setting.
--- isOff: ours is off already, and only the second half had to wait.
-function WCL:RestartLog(isOff)
+-- isOff: ours is off already, and only the second half had to wait. place: where.
+function WCL:RestartLog(isOff, place)
   if not self.state.startedByUs then return end
-  local function later(off) return self:RetryLater(function() self:RestartLog(off) end) end
+  local kind, _, key = self:CurrentPlace()
+  local function later(off) return self:RetryLater(function() self:RestartLog(off, key) end) end
   if isOff then
+    if place ~= key or not self:Wants(kind) then   -- not for here: decide anew
+      self.state.startedByUs, self.state.run = false, nil
+      return self:Evaluate()
+    end
     local on = self:CallGame()
     if on == nil then return later(true) end
     if on then   -- somebody else started one meanwhile: that one is theirs
@@ -501,7 +522,7 @@ local function plural(count, one, many)
   return count .. " " .. (count == 1 and one or many)
 end
 
--- agreed: the player wants a log in this place, and didn't only bring one along.
+-- agreed: the player said yes in this place.
 function WCL:BeginRun(agreed)
   local instanceType, placeName, key = self:CurrentPlace()
   if instanceType == "none" then
@@ -618,9 +639,11 @@ function WCL:Start(placeName, options)
   self:PrepareAdvanced()
   -- Never claim a log that was already running: find out first, also after a
   -- wait, when the player or another addon may have started one meanwhile.
-  local off = self.known and not self.unsure
+  local off, turn = self.known and not self.unsure and not self.outside, self.turn
   if not off then
     local on = self:CallGame()
+    -- It was somebody's choice that it is off: that decides first.
+    if self.turn ~= turn and options.by ~= "player" then self:Evaluate() return nil end
     if on then self:Notify() return true end
     off = on == false
   end
@@ -630,10 +653,12 @@ function WCL:Start(placeName, options)
     local _, _, key = self:CurrentPlace()
     self:RetryLater(function()
       local instanceType, _, here = self:CurrentPlace()
-      if options.by == "player" or (here == key and (self:RecordingMode(instanceType) == "auto" or (options.agreed and self:Wants(instanceType)))) then
+      local refused = self:Remembers("manualOff", here) or self:Remembers("declined", here)
+      if options.by == "player" or (here == key and not refused and (self:RecordingMode(instanceType) == "auto" or (options.agreed and self:Wants(instanceType)))) then
         self:Start(placeName, options)
       end
     end)
+    if self.retry and options.by == "player" then self.retry.wish = true end
     return nil
   end
   if not started then
@@ -645,8 +670,12 @@ function WCL:Start(placeName, options)
   self.state.startedByUs, self.startedHere = true, true
   self.state.startedAt = now()
   self.state.externalStart, self.state.externalBy = nil, nil
-  self:BeginRun(true)
+  local yes = options.agreed or options.by == "player"
+  local _, _, key = self:CurrentPlace()
+  self:BeginRun(yes)
   if options.run then self.state.run = options.run end
+  self.state.worldAgreed = yes and key == "world" or nil
+  if options.by == "player" then self:ForgetAnswers(key) end
   -- Started by hand outside the places they chose: they decide when it stops.
   if options.by == "player" and not self:Wants((self:CurrentPlace())) then
     self.state.startedByUs = false
@@ -807,7 +836,7 @@ end
 
 -- Tells the player once per visit why a chosen place isn't being recorded.
 function WCL:NoticeBlocked(slot, placeName)
-  local m = self.state[slot]
+  local m = self.state[slotOf(slot, (select(3, self:CurrentPlace())))]
   if not m or m.noticed then return end
   m.noticed = true
   local why = slot == "manualOff" and "you stopped it here earlier" or "you said no earlier"
@@ -828,7 +857,7 @@ function WCL:FirstAnswer()
     end
     return false
   end
-  if not on then self:Disown() end
+  if not on and not self:IsLogging() then self:Disown() end
   return true
 end
 
@@ -855,7 +884,9 @@ end
 function WCL:Disown()
   local state = self.state
   self.reclaimPending = nil
-  if state.stopAsked then self:Remember("manualOff", state.stopAsked, true) end   -- it is off: what they asked for
+  local asked = state.stopAsked or state.stopSeen
+  if asked then self:Remember("manualOff", asked, true) end   -- it is off: what they asked for
+  state.stopSeen, state.worldAgreed = nil, nil
   state.startedByUs, state.run, state.stopDue, state.stopAsked = false, nil, nil, nil
   state.externalStart, state.externalBy = nil, nil
 end
@@ -866,7 +897,8 @@ function WCL:Evaluate()
   -- Before the first loading screen ends nobody knows whether this is a reload
   -- or a new login, and so whose log it is.
   if not self.entered then return self:Notify() end
-  if not self.known and not self:FirstAnswer() then return self:Notify() end
+  if (not self.known or self.state.stopAsked and self.unsure and not self.retry) and not self:FirstAnswer() then return self:Notify() end
+  if not self.outside then self.state.stopSeen = nil end
   local instanceType, placeName, key = self:CurrentPlace()
   self.currentRule = nil
   self:Discover(instanceType, placeName, key)
@@ -887,7 +919,9 @@ function WCL:Evaluate()
     if self.retry then return self:Notify() end
   end
 
+  local turn = self.turn
   self:RefreshLogging()
+  if self.turn ~= turn then return self:Evaluate() end   -- somebody else switched it: that is settled now
   local logging = self:IsLogging()
   if not logging and self.state.startedByUs then
     -- Our log went off without us: /combatlog or another addon, and the hook
@@ -922,7 +956,7 @@ function WCL:Evaluate()
         elseif not run or run.key ~= key then
           -- Straight into another instance (or in from the recorded open world).
           if run then self:FinishRun("run finished") end
-          self:BeginRun(mode == "auto")
+          self:BeginRun()
         end
       end
       self:CheckRunningAdvanced()
@@ -996,7 +1030,8 @@ end
 
 -- Another addon stopped the log where the player wants one: turn it back on,
 -- once per visit. If it happens again we leave it, so two addons never fight.
-function WCL:ScheduleReclaim(key, addon, run)
+-- agreed: they said yes here, so it isn't asked again.
+function WCL:ScheduleReclaim(key, addon, run, agreed)
   local pending = { key = key, by = addon, run = run }
   self.reclaimedKey = key
   self.reclaimPending = pending
@@ -1004,10 +1039,11 @@ function WCL:ScheduleReclaim(key, addon, run)
     if self.reclaimPending ~= pending then return end
     self.reclaimPending = nil
     local instanceType, _, here = self:CurrentPlace()
-    if here == key and self:Wants(instanceType) and not self:IsLogging() then
+    local mode = self:RecordingMode(instanceType)
+    if here == key and (mode == "auto" or mode == "ask" and agreed) and not self:IsLogging() then
       self:Start(nil, {
         run = pending.run,   -- still the same run
-        agreed = true,
+        agreed = agreed,
         message = addon .. " turned combat logging off, so WowCoach turned it back on. If both log automatically, turn that off in " .. addon .. ".",
       })
     end
@@ -1017,22 +1053,37 @@ end
 
 -- Notice /combatlog and other addons turning logging on or off. The player's
 -- own choice always wins; another addon's stop is undone once.
+-- The game may confirm it only later, when it is over its limit. Until then we
+-- keep who did what and where, and the first answer from the game settles it.
 function WCL:OnLoggingCombatCalled(wanted)
   if self.selfCall or not self.db then return end
-  if (wanted and true or false) == self:IsLogging() then return end   -- a call that changed nothing
+  wanted = wanted and true or false
+  local outside = self.outside
+  if not outside and wanted == self:IsLogging() then return end   -- a call that changed nothing
   local caller, addon = self:FindCaller()
-  local before, where = self:IsLogging(), select(3, self:CurrentPlace())
-  local function check()
-    local on = self:CallGame()
-    if on ~= nil and on ~= before then self:OnLoggingChanged(on, caller, addon, where) end
-    return on
+  if not outside then
+    outside = { before = self:IsLogging() }
+    self.outside = outside
   end
-  -- Their call may have been over the limit too: look again before believing it.
-  if check() == nil and C_Timer and C_Timer.After then
+  local call = { caller = caller, addon = addon, place = (select(3, self:CurrentPlace())) }
+  if wanted then outside.start = call else outside.stop, outside.start = call, nil end
+  if caller ~= "addon" and self.retry then self.retry.wish = nil end   -- they changed their mind
+  self.state.stopSeen = not wanted and caller ~= "addon" and call.place or nil   -- also after a reload
+  if self:CallGame() == nil and C_Timer and C_Timer.After then
     C_Timer.After(self.LIMIT_SECONDS, safe(function()
-      if self:IsLogging() == before then check() end
+      if self.outside == outside then self:CallGame() end
     end))
   end
+end
+
+function WCL:Resolve(on, outside)
+  self.state.stopSeen = nil
+  -- Still on, but stopped and started again meanwhile: then it is theirs.
+  local replaced = on and outside.stop and outside.start
+  if on == outside.before and not replaced then return end
+  self.turn = self.turn + 1
+  local call = on and outside.start or not on and outside.stop or {}
+  self:OnLoggingChanged(on, call.caller, call.addon, call.place)
 end
 
 -- where: the place of the call; the game may have confirmed it only later.
@@ -1041,11 +1092,12 @@ function WCL:OnLoggingChanged(on, caller, addon, where)
   local wasOurs, run = self.state.startedByUs, self.state.run
   if not self.entered and not on then return self:Notify() end   -- whose it was isn't known yet
   self:CancelStop()
-  self.reclaimPending, self.retry = nil, nil
+  self.reclaimPending = nil
+  if not (self.retry and self.retry.wish) then self.retry = nil end   -- a start they typed still counts
   self.state.startedByUs = false   -- if it's on, it's theirs: never stop it for them
   self.state.run = nil
   if on then
-    if caller ~= "addon" then self.state.manualOff, self.state.manualOffWorld = nil, nil end
+    if caller ~= "addon" then self:ForgetAnswers(where or key) end
     self.state.externalStart = now()
     self.state.externalBy = addon or (caller == "player" and "player") or nil
     self:HideAsk()
@@ -1056,12 +1108,13 @@ function WCL:OnLoggingChanged(on, caller, addon, where)
       return self:Evaluate()
     end
     local wanted = self:Wants(instanceType)
-    local agreed = self:RecordingMode(instanceType) == "auto" or wasOurs and run and run.key == key and run.agreed
+    local said = wasOurs and (key == "world" and self.state.worldAgreed or run and run.key == key and run.agreed) or false
+    local agreed = said or self:RecordingMode(instanceType) == "auto"
     local refused = self:Remembers("manualOff", key) or self:Remembers("declined", key)
     if caller == "addon" and wanted and not refused and self.reclaimedKey ~= key
       and agreed and C_Timer and C_Timer.After then
-      self:ScheduleReclaim(key, addon, wasOurs and run or nil)
-    elseif caller == "addon" and wasOurs and wanted and not refused and not agreed then
+      self:ScheduleReclaim(key, addon, wasOurs and run or nil, said)
+    elseif caller == "addon" and wanted and not refused and not agreed then
       return self:Evaluate()   -- nobody has asked the player about this place yet
     elseif not (caller == "addon" and refused) then
       self:Remember("manualOff", key, true)     -- do not turn it back on here
@@ -1474,10 +1527,16 @@ function WCL:Slash(input)
     if self.stopPending then self:KeepRecording(self.stopToken)
     else sayAlways("no stop countdown is running.") end
   elseif command == "start" or command == "on" then
-    local instanceType, placeName = self:CurrentPlace()
-    self:ForgetAnswers()
+    local instanceType, placeName, key = self:CurrentPlace()
+    self:ForgetAnswers(key)
     self.state.stopAsked = nil
     self.dismissedKey = nil
+    -- It may have gone off a moment ago.
+    if self.known and self:IsLogging() and (self.unsure or self.outside) and self:CallGame() == nil then
+      self:RetryLater(function() self:Slash("start") end)
+      if self.retry then self.retry.wish = true end
+      return
+    end
     if self:IsLogging() then
       self.retry = nil   -- a stop that was waiting
       sayAlways("already recording.")
@@ -1488,12 +1547,14 @@ function WCL:Slash(input)
     if started == false then sayAlways("could not turn the combat log on.") end
     self:Notify()
   elseif command == "stop" or command == "off" then
-    if not self.known and self:CallGame() == nil then
+    if (not self.known or (self.unsure or self.outside) and not self:IsLogging()) and self:CallGame() == nil then
       local kind, _, here = self:CurrentPlace()
       if self.entered then self:TrackVisit(kind, here) end   -- a new visit forgets older answers, not this one
       self:Remember("manualOff", here, true)
       self.state.stopAsked = here
       self.retry = nil
+      self.reclaimPending = nil
+      if self.entered then self:FirstAnswer() end   -- asks again as soon as it can
       sayAlways("the game doesn't answer yet. Recording stops, or stays off, as soon as it does.")
       return self:Notify()
     end
@@ -1502,6 +1563,7 @@ function WCL:Slash(input)
         local _, _, here = self:CurrentPlace()
         self:Remember("manualOff", here, true)
         self.reclaimPending, self.retry = nil, nil
+        self.state.startedByUs, self.state.run = false, nil
         self:Notify()
       end
       sayAlways("not recording.")
