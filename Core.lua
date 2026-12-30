@@ -86,7 +86,7 @@ local function validRun(r)
   return type(r) == "table" and type(r.key) == "string" and isNumber(r.started)
     and isNumber(r.kills) and isNumber(r.wipes) and isNumber(r.deaths)
     and (r.place == nil or type(r.place) == "string")
-    and (r.leftAt == nil or isNumber(r.leftAt))
+    and (r.leftAt == nil or isNumber(r.leftAt)) and (r.away == nil or isNumber(r.away))
 end
 
 local function copyDefaults(saved)
@@ -130,6 +130,7 @@ local function validState(saved)
   if not isNumber(state.startedAt) then state.startedAt = nil end
   if not isNumber(state.stopDue) then state.stopDue = nil end
   if type(state.externalBy) ~= "string" then state.externalBy = nil end
+  if state.stopAsked ~= true then state.stopAsked = nil end
   return state
 end
 WCL.ValidState = validState
@@ -381,7 +382,7 @@ function WCL:TrackVisit(instanceType, key)
       state.outsideAliveAt = clock()
     end
     for _, slot in ipairs({ "declined", "manualOff" }) do
-      if state[slot] then state[slot].noticed = nil end
+      if state[slot] and state[slot].key ~= key then state[slot].noticed = nil end
     end
     if self.dismissedKey ~= key then self.dismissedKey = nil end
     return
@@ -646,20 +647,24 @@ end
 
 -- retry: what to do instead of a plain second try when the game makes us wait.
 function WCL:Stop(lead, retry)
+  local due = self.state.stopDue
   self:CancelStop()
+  self.advancedPending = false   -- a log about to end is not restarted
   if self:IsLogging() then
     local stopped = self:SetLogging(false)
+    if not stopped then self.state.stopDue = due end   -- still due, also after a reload
     if stopped == nil then
       return self:RetryLater(retry or function() self:Stop(lead) end)
     elseif not stopped then
       self.retry = nil
-      sayAlways("WoW is still recording. Check /wowcoach status or use /wowcoach stop.")
+      if not self.stopRefused then sayAlways("WoW is still recording. Check /wowcoach status or use /wowcoach stop.") end
       self:Notify()
       return false
     end
     self:FinishRun(lead)
   end
-  self.retry = nil
+  self.retry, self.stopRefused = nil, nil
+  self.state.stopDue = nil
   self.state.startedByUs = false
   self.state.externalStart, self.state.externalBy = nil, nil
   self.state.run = nil
@@ -808,16 +813,38 @@ function WCL:FirstAnswer()
   return true
 end
 
+-- A log from the place before doesn't run on where the player wants to be asked,
+-- or said no. True when it still does for now and nothing else may happen.
+function WCL:EndForConsent()
+  local result = self:Stop("run finished", function() end)   -- after a wait, look again where we are
+  if result == false then
+    self.stopRefused = true   -- said once
+    local retry = {}
+    self.retry = retry
+    if C_Timer and C_Timer.After then
+      C_Timer.After(self.LIMIT_SECONDS, safe(function()
+        if self.retry ~= retry then return end
+        self.retry = nil
+        self:Evaluate()
+      end))
+    end
+  end
+  return not result
+end
+
 -- Whatever runs now isn't ours, or nothing runs.
 function WCL:Disown()
   local state = self.state
-  state.startedByUs, state.run, state.stopDue = false, nil, nil
+  state.startedByUs, state.run, state.stopDue, state.stopAsked = false, nil, nil, nil
   state.externalStart, state.externalBy = nil, nil
 end
 
 -- The one place that decides what to do. Safe to call at any time.
 function WCL:Evaluate()
   if not self.db or not self.supported then return end
+  -- Before the first loading screen ends nobody knows whether this is a reload
+  -- or a new login, and so whose log it is.
+  if not self.entered then return self:Notify() end
   if not self.known and not self:FirstAnswer() then return self:Notify() end
   local instanceType, placeName, key = self:CurrentPlace()
   self.currentRule = nil
@@ -832,6 +859,11 @@ function WCL:Evaluate()
   -- Back before a late stop got through: the stop is off.
   if self.retry and self.retry.leaving and self:Wants(instanceType) then self.retry = nil end
   if self.retry then return self:Notify() end   -- looks again once the game answers
+  if self.state.stopAsked then   -- "/wowcoach stop" before a reload, or before the game answered
+    self.state.stopAsked = nil
+    if self:IsLogging() then self:StopByHand() end
+    if self.retry then return self:Notify() end
+  end
 
   self:RefreshLogging()
   local logging = self:IsLogging()
@@ -853,13 +885,13 @@ function WCL:Evaluate()
     local run = self.state.run
     local mode = self:RecordingMode(instanceType)
     self:CancelStop()
-    -- A log from the place before doesn't run on where the player wants to be
-    -- asked, or said no.
-    if logging and self.state.startedByUs and instanceType ~= "none" and not (run and run.key == key)
+    -- A corpse run through a recorded open world is still the run.
+    if instanceType == "none" and run and logging and self.db.keepWhileDead and self:IsDead() then return self:Notify() end
+    if logging and self.state.startedByUs and self.db.stopWhen == "leave"
+      and (instanceType == "none" and run or instanceType ~= "none" and not (run and run.key == key))
       and (mode == "ask" or self:Remembers("manualOff", key) or self:Remembers("declined", key)) then
-      local stopped = self:Stop("run finished")
-      if stopped == nil then return end
-      logging = self:IsLogging()
+      if self:EndForConsent() then return self:Notify() end
+      logging = false
     end
     if logging then
       if self.state.startedByUs then
@@ -1156,7 +1188,8 @@ end
 
 function WCL:RecordingSince()
   local run = self.state.run
-  return (run and run.started) or self.state.externalStart or (self.state.startedByUs and self.state.startedAt or nil)
+  -- One log can go through several runs; the time shown is the log's.
+  return (self.state.startedByUs and self.state.startedAt) or (run and run.started) or self.state.externalStart
 end
 
 function WCL:UpdateIndicatorText()
@@ -1413,7 +1446,7 @@ function WCL:Slash(input)
     else sayAlways("no stop countdown is running.") end
   elseif command == "start" or command == "on" then
     local instanceType, placeName = self:CurrentPlace()
-    self.state.declined, self.state.manualOff = nil, nil
+    self.state.declined, self.state.manualOff, self.state.stopAsked = nil, nil, nil
     self.dismissedKey = nil
     if self:IsLogging() then
       self.retry = nil   -- a stop that was waiting
@@ -1425,6 +1458,13 @@ function WCL:Slash(input)
     if started == false then sayAlways("could not turn the combat log on.") end
     self:Notify()
   elseif command == "stop" or command == "off" then
+    if not self.known and self:CallGame() == nil then
+      self:Remember("manualOff", (select(3, self:CurrentPlace())))
+      self.state.manualOff.noticed, self.state.stopAsked = true, true
+      self.retry = nil
+      sayAlways("the game doesn't answer yet. Recording stops, or stays off, as soon as it does.")
+      return self:Notify()
+    end
     if not self:IsLogging() then
       if self.reclaimPending or self.retry then   -- about to turn it on: don't
         local _, _, here = self:CurrentPlace()
@@ -1436,18 +1476,7 @@ function WCL:Slash(input)
       sayAlways("not recording.")
       return
     end
-    local instanceType, placeName, key = self:CurrentPlace()
-    local function stopByHand()
-      if not self:Stop("stopped recording", stopByHand) then return end
-      self:Remember("manualOff", key)
-      self.state.manualOff.noticed = true
-      if self:Wants(instanceType) and select(3, self:CurrentPlace()) == key then
-        local here = instanceType ~= "none" and placeName or "here"
-        sayAlways("it stays off in " .. here .. " until you type /wowcoach start.")
-      end
-      self:Notify()
-    end
-    stopByHand()
+    self:StopByHand()
   elseif command == "mode" and self.CHOICES.mode[rest] then
     self.db.mode = rest
     sayAlways("automatic recording is now " .. rest .. ".")
@@ -1455,6 +1484,24 @@ function WCL:Slash(input)
   else
     sayAlways("unknown command. Type /wowcoach help for the list.")
   end
+end
+
+function WCL:StopByHand()
+  local instanceType, placeName, key = self:CurrentPlace()
+  local function stop()
+    self.stopRefused = nil
+    local stopped = self:Stop("stopped recording", stop)
+    self.state.stopAsked = stopped == nil or nil   -- a reload doesn't forget it
+    if not stopped then return end
+    self:Remember("manualOff", key)
+    self.state.manualOff.noticed = true
+    if self:Wants(instanceType) and select(3, self:CurrentPlace()) == key then
+      local here = instanceType ~= "none" and placeName or "here"
+      sayAlways("it stays off in " .. here .. " until you type /wowcoach start.")
+    end
+    self:Notify()
+  end
+  stop()
 end
 
 -- One click, at the minimap or in the game's addon menu beside it: the raid
@@ -1597,6 +1644,7 @@ function WCL:OnEvent(event, arg1, ...)
   if event == "PLAYER_DEAD" then self:OnPlayerDead() end
   if event == "PLAYER_ENTERING_WORLD" then
     -- A fresh login, not a reload: a log that already runs is somebody else's.
+    self.entered = true
     if arg1 == true and not self.startedHere then
       self:Disown()
       if not self.known then self.logging = false end

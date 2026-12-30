@@ -1737,6 +1737,69 @@ test("a rule that isn't one is dropped, a fight closes the settings", function()
   WCL.fire("PLAYER_REGEN_DISABLED"); assert(not ns.settingsWindow.shown)
 end)
 
+local function limit() for i = 1, 5 do world.calls[i] = world.time end end
+
+test("consent: the open world and a place that asks, also when the game refuses or waits", function()
+  local WCL = deadmines()
+  WCL.db.openWorld, WCL.db.mode = true, "ask"
+  for key in pairs(WCL.CONTEXT_SETTING) do WCL.db[WCL.CONTEXT_SETTING[key]] = true end
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD"); assert(not world.logging, "the open world asks too")
+  -- Refused: it tries again and doesn't count as a yes.
+  WCL = deadmines(); WCL.db.mode = "ask"; world.rejectStop = true
+  enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
+  for _ = 1, 20 do WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(5) end
+  assert(world.logging and countChat("WoW is still recording") == 1 and not (WCL.state.run and WCL.state.run.key:find("33")))
+  world.rejectStop = false; advance(15); assert(not world.logging and #world.popups > 0)
+  -- It had to wait, and the player is back where they said yes.
+  WCL = deadmines(); WCL.db.mode = "ask"; limit()
+  enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD"); advance(30)
+  assert(world.logging and world.starts == 1, "not stopped")
+end)
+
+test("a stop by hand holds: before the first answer, over a reload, after a fight", function()
+  local WCL = load(nil, function() limit() end)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  WCL:Slash("stop"); advance(60); assert(world.starts == 0 and not world.logging)
+  WCL = deadmines(); limit(); WCL:Slash("stop"); assert(world.logging)
+  WCL = load(_G.WowCoachDB, function() enter("party", "The Deadmines", 36) end, true, _G.WowCoachCharDB)
+  WCL.fire("PLAYER_ENTERING_WORLD", false, true); advance(30)
+  assert(not world.logging, "a reload doesn't forget it")
+  WCL = load(nil, function() world.inCombat = true end)
+  enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD"); assert(WCL.advancedPending)
+  limit(); WCL:Slash("stop"); world.inCombat = false; WCL.fire("PLAYER_REGEN_ENABLED"); advance(40)
+  assert(not world.logging and world.starts == 1, "not restarted for the advanced setting")
+end)
+
+test("a countdown that ended while the game was busy is still over after a reload", function()
+  local WCL = deadmines()
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(119); limit(); advance(3); assert(world.logging)
+  WCL = load(_G.WowCoachDB, function() leave() end, true, _G.WowCoachCharDB)
+  WCL.fire("PLAYER_ENTERING_WORLD", false, true); advance(13); assert(not world.logging)
+end)
+
+test("nothing is decided before the game says whether this is a new login", function()
+  local WCL = deadmines({ stopDelay = 0 })
+  WCL = load(_G.WowCoachDB, function() leave() end, true, _G.WowCoachCharDB)
+  WCL.fire("PLAYER_ALIVE"); assert(world.logging)
+  WCL.fire("PLAYER_ENTERING_WORLD", true); advance(30); assert(world.logging, "somebody else's log")
+end)
+
+test("a corpse run through a recorded open world is one run, one timer and no lecture", function()
+  local WCL = deadmines()
+  WCL.db[WCL.CONTEXT_SETTING.none] = true
+  advance(100); world.dead = true; leave(); WCL.fire("PLAYER_ENTERING_WORLD"); assert(WCL.state.run)
+  world.dead = false; enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(WCL.state.run and world.starts == 1)
+  advance(50); enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
+  assert(world.time - WCL:RecordingSince() >= 150, "the log goes on, and so does its time")
+  leave(); WCL.fire("PLAYER_ENTERING_WORLD"); WCL:Slash("stop"); world.chat = {}
+  for _ = 1, 4 do WCL.fire("ZONE_CHANGED_NEW_AREA") end
+  assert(countChat("not recording") <= 1)
+  local state = WCL.ValidState({ run = { key = "a", started = 1, kills = 0, wipes = 0, deaths = 0, away = {} } })
+  assert(not state.run)
+end)
+
 local function planText(ns, body) return body .. "~" .. ns.Plan.Check(body) end
 
 test("plans: who is seated, and which plan counts", function()
