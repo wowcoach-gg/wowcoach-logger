@@ -500,10 +500,14 @@ end
 local function yards(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
 
 -- How far from the boss, for everybody who reads it without the map.
-function Plan.Away(plan, p)
+-- side: also to which side of the boss, where the plan lies on the real map.
+local WINDS = { "east", "southeast", "south", "southwest", "west", "northwest", "north", "northeast" }
+function Plan.Away(plan, p, side)
   local enemy = plan.enemies[1]
-  local boss = enemy and enemy.label or ""
-  return "about " .. math.floor(yards(p, enemy or { x = 0, y = 0 }) + 0.5) .. " yards from " .. (boss ~= "" and boss or "the boss")
+  local boss, from = enemy and enemy.label or "", enemy or { x = 0, y = 0 }
+  local far = math.floor(yards(p, from) + 0.5)
+  local wind = side and far > 0 and ns.PlanMaps and ns.PlanMaps.bosses[plan.encounter] and WINDS[math.floor(math.atan2(p.y - from.y, p.x - from.x) / (math.pi / 4) + 0.5) % 8 + 1]
+  return "about " .. far .. " yards " .. (wind and wind .. " of " or "from ") .. (boss ~= "" and boss or "the boss")
 end
 
 -- The moments at which one person leaves their usual place. The same place has
@@ -549,7 +553,10 @@ function Plan.ChatLines(plan, names, show)
   show = show or function(name) return name end
   local out = { (cut("WowCoach plan: " .. plan.boss, Plan.CHAT_SIZE)) }
   for _, moment in ipairs(plan.moments) do
-    local head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 100) .. ")" or "") .. ": "
+    -- What doesn't fit whole gets its number, so two long ones stay two.
+    local head = moment.title .. (moment.when ~= "" and " (" .. moment.when .. ")" or "")
+    if #head > 160 then head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 80) .. "...)" or "") .. " #" .. moment.row end
+    head = head .. ": "
     local line, empty = head, true
     local function add(part)
       while part ~= "" do
@@ -566,15 +573,18 @@ function Plan.ChatLines(plan, names, show)
     end
     for _, spot in ipairs(plan.spots) do
       local to = moment.moves[spot]
-      if to and yards(to, spot) >= 1 then add(spot.label .. " moves: " .. Plan.Away(plan, to)) end
+      if to and yards(to, spot) >= 1 then add(spot.label .. " moves: " .. Plan.Away(plan, to, true)) end
     end
     for _, job in ipairs(plan.jobs) do
       if job.moment == moment then
         -- One person stands in one place, also with two jobs.
-        local at, hint = job.at and Plan.PlaceAt(plan, job.seat, nil, false, moment), job.hint
-        local spot = not at and job.spot
+        local at, hint = nil, job.hint
+        for _, other in ipairs(Plan.JobsOf(plan, job.seat)) do
+          if other.moment == moment then at = at or other.at end
+        end
+        local spot = not at and Plan.SpotOf(plan, job.seat)
         if spot and spot ~= plan.home[job.seat:sub(1, 1)] and spot.label ~= "" and job.hint ~= spot.label then hint = (hint ~= "" and hint .. ", " or "") .. spot.label end
-        hint = hint .. (at and (hint ~= "" and ", " or "") .. Plan.Away(plan, at) or "")
+        hint = hint .. (at and (hint ~= "" and ", " or "") .. Plan.Away(plan, at, true) or "")
         local who = names[job.seat] and show(names[job.seat]) or Plan.IsOpen(job.seat) and "nobody yet" or Plan.SeatName(job.seat)
         add(job.label .. " = " .. who .. (hint ~= "" and " (" .. hint .. ")" or ""))
       end
@@ -803,14 +813,17 @@ end
 function Edit.AddGroup(doc) doc.spots[#doc.spots + 1] = { "New group", "0", "14", "" } end
 
 -- A role stands with one group.
-local apart = {}   -- jobs with a group of their own that was their role's for a while
 function Edit.SetRole(doc, row, role)
-  -- Jobs that stood with the role's old group go along.
+  -- Jobs that stood with the role's old group go along. A job that has this
+  -- group for itself keeps it, also when the role leaves again: its 11th cell
+  -- says so, because then both look the same.
   for i, cells in ipairs(doc.jobs) do
     local old = doc.spots[tonumber(cells[3]) or 0]
-    local key = table.concat({ doc.head[3] or "", cells[1], cells[2], cells[4], cells[5] or "" }, "|")
-    if old == doc.spots[row] and old and not (old[4] or ""):find(role, 1, true) then apart[key] = true end
-    if old and not apart[key] and (doc.jobs[root(doc, i)][2] or ""):sub(1, 1) == role and not (old[4] or ""):find("[EF]") and (old[4] or ""):find(role, 1, true) then put(cells, 3, "0") end
+    if old and (doc.jobs[root(doc, i)][2] or ""):sub(1, 1) == role and not (old[4] or ""):find("[EF]") then
+      if not (old[4] or ""):find(role, 1, true) then
+        if old == doc.spots[row] then put(cells, 11, "own") end
+      elseif cells[11] ~= "own" then put(cells, 3, "0") end
+    end
   end
   for i, cells in ipairs(doc.spots) do
     if cells[4] ~= "E" and cells[4] ~= "F" then

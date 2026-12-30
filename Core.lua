@@ -1066,11 +1066,12 @@ function WCL:OnLoggingCombatCalled(wanted)
   if not outside and wanted == self:IsLogging() then return end   -- a call that changed nothing
   local caller, addon = self:FindCaller()
   if not outside then
-    outside = { before = self:IsLogging() }
+    outside = { before = self:IsLogging(), ours = self.state.startedByUs }
     self.outside = outside
   end
   local call = { caller = caller, addon = addon, place = (select(3, self:CurrentPlace())) }
-  local already = outside.stop and not outside.start   -- off since an earlier call: that one counts
+  -- Off since an earlier call: that one counts. But a player's stop beats an addon's.
+  local already = outside.stop and not outside.start and not (caller ~= "addon" and outside.stop.caller == "addon")
   if wanted then outside.start = call elseif not already then outside.stop, outside.start = call, nil end
   if caller ~= "addon" and self.retry then self.retry.wish = nil end   -- they changed their mind
   -- Also after a reload: who stopped it, and that a new one may be theirs.
@@ -1090,6 +1091,7 @@ function WCL:Resolve(on, outside)
   local replaced = on and outside.stop and outside.start
   if on == outside.before and not replaced then return end
   self.turn = self.turn + 1
+  if not on then self.state.startedByUs = outside.ours end   -- nobody started a new one: it was still ours that ended
   local call = on and outside.start or not on and outside.stop or {}
   self:OnLoggingChanged(on, call.caller, call.addon, call.place)
 end

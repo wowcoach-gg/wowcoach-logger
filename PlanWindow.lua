@@ -231,6 +231,11 @@ function UI.Carry(from, to, names)
   local old, new = {}, {}
   for _, seat in ipairs(Plan.Seats(from)) do if Plan.IsOpen(seat) then old[#old + 1] = seat end end
   for _, seat in ipairs(Plan.Seats(to)) do if Plan.IsOpen(seat) then new[#new + 1] = seat end end
+  -- Jobs with a person first: an empty one takes nobody's place.
+  local first = 1
+  for i = 1, #old do
+    if names and names[old[i]] then table.insert(old, first, table.remove(old, i)); first = first + 1 end
+  end
   for _, rough in ipairs({ false, true }) do
     local many
     jobs, many = {}, {}
@@ -429,16 +434,16 @@ function UI:Busy() return self.sending and not self.held and not (self.job and s
 -- Out of the group: nothing meant for it goes anywhere any more.
 function UI:LeftGroup()
   self.party = self.party + 1
+  if self.counted then
+    self.counted, self.later = false, nil
+    if self.main then self.main.status:SetText("") end
+  end
   if self.sending then
     self.job, self.sending, self.held = nil, false, false
     if self.out then self:Status("You left the group, so the plan was not sent.") end
   end
   self.out, self.owed, self.cardWaiting = nil, nil, false
   self.waiting, self.wants, self.taken = {}, {}, {}
-  if self.counted then
-    self.counted = false
-    if self.main then self.main.status:SetText("") end
-  end
   db().sent = nil
   if self.mine then self.mine.over = true end
   -- What was on the screen for that group goes with it.
@@ -496,6 +501,11 @@ function UI:Send()
   for seat, name in pairs(self.names) do names[seat] = name end
   local out = { plan = plan, names = names, stamp = now, from = { id = id, rank = self:RankOf(me()), by = me() }, have = { [me()] = true }, said = {}, back = {} }
   local key = tostring(plan.encounter)
+  -- Nothing kept yet: from now on, so that changes made meanwhile go along.
+  if not db().last[key] then
+    db().last[key] = {}
+    for seat, name in pairs(names) do db().last[key][seat] = name end
+  end
   local before = db().last[key]
   local parts = Plan.Pack(plan, names, id)
   if #parts > Plan.MAX_PARTS then return self:Status("This plan is too long to send. Shorten some notes or take some drawings away.") end
@@ -1315,7 +1325,7 @@ local function map(parent, width, height, top, bottom, near)
     end
     local function free(px, py)
       for _, other in ipairs(all) do
-        if other.number or other.point then
+        if other.number or other.point or other.here then
           local ox, oy = at(other)
           ox, oy = ox + (other.dx or 0), oy + (other.dy or 0)
           if (ox - px) ^ 2 + (oy - py) ^ 2 < (other.point and 15 or 23) ^ 2 then return false end

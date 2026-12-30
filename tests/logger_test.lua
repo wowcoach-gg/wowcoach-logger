@@ -1921,6 +1921,17 @@ test("others and our own log: reloads, repeated stops, changed settings", functi
   enter("party", "The Deadmines", 36); from(VIGIL, off); advance(10); assert(not world.logging, "asked first")
 end)
 
+test("a stop that is confirmed late: whose log, and whose word counts", function()
+  local function four() advance(20); for i = 1, 4 do world.calls[i] = world.time end end
+  -- An addon's stop works, its start is refused: the run goes on as ours.
+  local WCL = deadmines(); four(); local run = WCL.state.run; assert(run)
+  from(VIGIL, off); from(VIGIL, on); assert(not world.logging); advance(40)
+  assert(world.logging and WCL.state.startedByUs and WCL.state.run == run, "the same run")
+  -- An addon's stop is refused, then the player's works: it stays off.
+  WCL = deadmines(); advance(20); limit(); from(VIGIL, off); assert(world.logging)
+  world.calls = {}; from(CHAT, off); assert(not world.logging); advance(60); assert(not world.logging, "the player's word")
+end)
+
 test("a yes is for one place and one visit", function()
   local ask = "WOWCOACH_ASK"
   local function yes(WCL) WCL:AnswerAsk({ key = WCL.askingKey }, true); assert(world.logging) end
@@ -2383,7 +2394,7 @@ test("groups: nothing crosses over, counts are true, wishes in a fight come true
     assert(#asked == 2 and asked[1] ~= asked[2], table.concat(asked, " "))
     -- Two plans close together, then a fight: only the one that counts is confirmed.
     advance(200); local random = math.random; math.random = function() return 0.9 end; recv(4, { R1 = "Test Player" }); advance(1)
-    math.random = function() return 0.1 end; recv(5, { R2 = "Test Player" }); math.random = random; world.inCombat = true; fire("PLAYER_REGEN_DISABLED"); advance(5)
+    math.random = function() return 0.1 end; recv(5, { R2 = "Test Player" }); math.random = random; world.inCombat = true; fire("PLAYER_REGEN_DISABLED"); advance(0.4); advance(5)
     assert(UI.owed and UI.owed:find(UI.mine.id, 1, true)); world.sent = {}
     world.inCombat = false; fire("PLAYER_REGEN_ENABLED"); advance(5); assert(count("^G:" .. UI.mine.id) == 1 and count("^G:") == 1)
     -- Nobody writes counts into the chat of a leader whose window is closed.
@@ -2497,6 +2508,73 @@ test("the last review: seats, groups and names that stay right", function()
     UI.Command = function(_, c) ran[#ran + 1] = c end
     world.inCombat = false; fire("PLAYER_REGEN_ENABLED"); UI.Command = command
     assert(table.concat(ran, ",") == "plancheck,plan", table.concat(ran, ","))
+  end)
+end)
+
+test("roles, chat and names after the fifth review", function()
+  inRaid(function(UI, P, text, fire, count, ns)
+    assert(loadfile(ADDON_DIR .. "PlanEditor.lua"))("WowCoach", ns)
+    local function open(spots, jobs, moments, boss)
+      WowCoachPlanDB = nil; UI:Show()
+      local plan = assert(UI:Open(planText(ns, "WC1~" .. (boss or 1) .. "~1~Test Boss~0.2.0.3~" .. spots .. "~~" .. (moments or "Wave,,,") .. "~" .. jobs))); UI:Refresh()
+      return plan
+    end
+    local function role(to, r) UI:Change(function(doc) P.Edit.SetRole(doc, to, r) end) end
+    local function where(seat) return P.SpotOf(UI.plan, seat).label end
+    -- Healers come and go: the ranged player's job still follows the ranged group.
+    open("Boss,0,0,E;West,-20,0,TMR;East,20,0,H", "1,R1,2,Kick,,"); role(2, "H"); role(3, "R"); assert(where("R1") == "East")
+    open("Boss,0,0,E;West,-20,0,THM;East,20,0,R", "1,R1,3,Kick,,"); role(3, "H"); role(2, "R"); assert(where("R1") == "West")
+    -- A group for one job alone: over a changed note, a reload and Undo.
+    open("Boss,0,0,E;West,-20,0,THMR;East,20,0,", "1,R1,2,A,,;1,R2,3,B,,"); role(3, "R")
+    UI:Change(function(doc) P.Edit.Set(doc.jobs[2], 5, "First cast") end)
+    assert(UI:Open(UI.plan.text)); role(2, "R"); assert(where("R1") == "West" and where("R2") == "East")
+    -- Chat names the one place the card names.
+    local function chat(plan) return table.concat(P.ChatLines(plan, { R1 = "Ari" }), "\n") end
+    local said = chat(open("Boss,0,0,E;All,0,8,THMR;West,-10,0,;East,10,0,", "1,R1,3,Kick,,;1,R1,4,Soak,,"))
+    assert(said:find("Kick = Ari (West), Soak = Ari (West)", 1, true), said)
+    said = chat(open("Boss,0,0,E;All,0,8,THMR;West,-10,0,", "1,R1,3,Kick,,;1,R1,0,Soak,,,,,,20:0"))
+    assert(not said:find("West", 1, true), said)
+    -- On a real map also to which side; without one only how far.
+    ns.PlanMaps = ns.PlanMaps or assert(loadfile(ADDON_DIR .. "PlanMaps.lua"))("WowCoach", {})
+    local two = "1,R1,0,A,,,,,,-10:0;1,R2,0,B,,,,,,0:10"
+    said = chat(open("Boss,0,0,E;All,0,8,THMR", two, nil, 3346))
+    assert(said:find("10 yards west of Boss", 1, true) and said:find("10 yards south of Boss", 1, true), said)
+    assert(chat(open("Boss,0,0,E;All,0,8,THMR", two)):find("10 yards from Boss", 1, true))
+    -- Long times stay whole; if they can't, the lines have a number.
+    local long = "After the second set of adds dies and both tanks have swapped back to their first targets at boss health "
+    said = chat(open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,A,,;2,R1,0,A,,", "Wave," .. long .. "35%,,;Wave," .. long .. "30%,,"))
+    assert(said:find("35%)", 1, true) and said:find("30%)", 1, true), said)
+    said = chat(open("Boss,0,0,E;All,0,8,THMR", "1,R1,0,A,,;2,R1,0,A,,", "Wave," .. long .. long .. "35%,,;Wave," .. long .. long .. "30%,,"))
+    assert(said:find("#1: ", 1, true) and said:find("#2: ", 1, true), said)
+    for line in said:gmatch("[^\n]+") do assert(#line <= P.CHAT_SIZE) end
+    -- Of two equal jobs only the second has a person: the one that is left is theirs.
+    local soak = "1,-,0,Soak,,"
+    local from, to = open("Boss,0,0,E;All,0,8,THMR", soak .. ";" .. soak), open("Boss,0,0,E;All,0,8,THMR", soak)
+    assert(UI.Carry(from, to, { J2 = "Rai Der" }).J1 == "Rai Der")
+    -- A number never covers your own marker.
+    local map = UI.main.map
+    to = open("Boss,0,0,E;All,0,13,THMR", soak); UI:ShowCard(to, { J1 = "Test Player" }, "Test Player", nil); map = UI.card.map
+    map:Draw(to, to.home.T, nil, { { number = 1, x = 0, y = 8 }, { number = 2, x = 0, y = 4 } })
+    local you, spots = nil, {}
+    for _, d in ipairs(map.dots) do
+      if d.dot.shown then
+        if tostring(d.text:GetText()):find("You", 1, true) then you = d.dot.point elseif (d.count:GetText() or "") ~= "" then spots[#spots + 1] = d.dot.point end
+      end
+    end
+    assert(you and #spots == 2)
+    for _, q in ipairs(spots) do assert((q[4] - you[4]) ^ 2 + (q[5] - you[5]) ^ 2 >= 20 ^ 2, "covered") end; UI.card:Hide()
+    -- The first send of a plan, and a job deleted meanwhile: names stay with their jobs.
+    world.rank = { 2, 1, 0 }; fire("GROUP_ROSTER_UPDATE")
+    local note = ("Stand still "):rep(20)
+    open("Boss,0,0,E;All,0,8,THMR", "1,-,0,Kick,,;1,-,0,Soak,,", "Wave,," .. note .. ",;Two,," .. note .. ",;Three,," .. note .. ",;Four,," .. note .. ",;Five,," .. note .. ",;Six,," .. note .. ",")
+    UI.names = { J1 = "Test Player", J2 = "Lea Der" }
+    UI:Send(); if not UI.sending then UI:Send() end
+    assert(UI.sending); UI:Change(function(doc) P.Edit.RemoveJob(doc, 1) end); assert(UI.names.J1 == "Lea Der" and UI.sending)
+    advance(60); assert(not UI.sending); UI:Open(UI.plan.text); assert(UI.names.J1 == "Lea Der", tostring(UI.names.J1))
+    -- An old count that waited for the end of a fight isn't said any more.
+    UI:Send(); if not UI.sending then UI:Send() end
+    advance(60); world.inCombat = true; fire("PLAYER_REGEN_DISABLED"); UI:ShowHave(); assert(UI.later)
+    fire("GROUP_LEFT", 1); assert(not UI.later); world.inCombat = false; fire("PLAYER_REGEN_ENABLED")
   end)
 end)
 
