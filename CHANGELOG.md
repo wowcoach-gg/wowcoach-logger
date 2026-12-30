@@ -5,7 +5,7 @@
 - The addon is now called WowCoach (it was WowCoach Logger), because it does more than record. Its folder is `WowCoach`: if you had a test version, delete the old `WowCoachLogger` folder, or both will record. Commands stay the same.
 - Raid plans, for WoW Forever: copy a plan from the website, type `/wowcoach plan` and paste it. Every job gets somebody whose class can do it, you change any name you like, and one button shows each raider with the addon their own job and place.
 - The plan lies on the game's own picture of the boss room. Click through the moments of the fight: the map shows who goes where, and the list shows who has a job then.
-- Edit the plan in the game: drag groups, draw arrows, lines, circles, words and raid signs on the map of each moment, and change moments, notes, jobs and groups. Undo takes changes back, and Start over returns to the plan you pasted.
+- Edit the plan in the game: drag groups, draw arrows, lines, circles, words and raid signs on the map of each moment, drag them where you want them, and change moments, notes, jobs and groups. Undo takes changes back, and Start over returns to the plan you pasted.
 - Copy the plan: one line with all your changes and drawings, without anybody's name.
 - A raider's card steps through the moments of the fight. A small map with your place and your jobs can stay on screen during the boss fight. It is off until you switch it on.
 - Somebody who misses part of a plan, joins later or reloads gets it by itself. A fight in the middle of sending only pauses it, and the window says so if the game shows no sign that the plan arrived.

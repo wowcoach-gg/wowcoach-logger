@@ -881,6 +881,8 @@ local function map(parent, width, height, top, bottom, near)
       note:SetText(mark.text)
       note:SetTextColor(color[1], color[2], color[3])
       note:SetPoint("CENTER", over, "TOPLEFT", at({ x = mark.at[1], y = mark.at[2] }))
+      local ok, long = pcall(note.GetStringWidth, note)
+      mark.wide = ok and tonumber(long) or 0
     else
       for i = 1, #mark.at, 2 do p[#p + 1] = { at({ x = mark.at[i], y = mark.at[i + 1] }) } end
       for i = 2, #p do stroke(p[i - 1][1], p[i - 1][2], p[i][1], p[i][2], color, 3) end
@@ -931,6 +933,8 @@ local function map(parent, width, height, top, bottom, near)
           local far = math.sqrt((a[1] + t * dx - px) ^ 2 + (a[2] + t * dy - py) ^ 2)
           -- Anywhere on the edge of a circle counts too.
           if mark.kind == "C" then far = math.min(far, math.abs(far - mark.at[3] * self.scale)) end
+          -- Words are taken anywhere on them.
+          if mark.kind == "T" and math.abs(p[1][1] - px) <= (mark.wide or 0) / 2 + 4 and math.abs(p[1][2] - py) <= 12 then far = 0 end
           if far <= least then best, least = i, far end
         end
       end
@@ -1263,11 +1267,14 @@ function UI:Build()
   f.steps.cells = {}
   f.now = words(f, "GameFontHighlight", WHITE, 15)
   f.now:SetPoint("TOPLEFT", 22, -MAP - STEPS - 13)
-  f.now:SetWidth(LEFT - 44)
+  f.now:SetWidth(LEFT - 140)
   f.now:SetWordWrap(false)
   f.mapNote = words(f, "GameFontHighlight", { 0.72, 0.73, 0.76 }, 13)
   f.mapNote:SetPoint("TOPLEFT", f.now, "BOTTOMLEFT", 0, -6)
   f.mapNote:SetWidth(LEFT - 44)
+  f.addNote = button(f, "", 84, false, function() self:EditNote() end)
+  f.addNote:SetHeight(24)
+  f.addNote:SetPoint("TOPLEFT", LEFT - 106, -MAP - STEPS - 8)
 
   -- The jobs.
   local side = CreateFrame("Frame", nil, f)
@@ -1666,6 +1673,8 @@ function UI:Refresh()
     end
   end
   f.mapNote:SetText(note)
+  f.addNote:SetShown(moment ~= nil and not self.editing)
+  f.addNote.label:SetText(moment and moment.note ~= "" and "Edit notes" or "Add notes")
   f.from = math.max(0, math.min(f.from, #seats - ROWS))
   f.more:SetText(#seats > ROWS and string.format("%d to %d of %d. Scroll for the rest.", f.from + 1, f.from + ROWS, #seats) or "")
   local shown = math.min(ROWS, #seats)

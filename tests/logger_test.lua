@@ -1457,6 +1457,36 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   mouse[1], mouse[2] = (-7 - main.map.x1) * main.map.scale, (-4 - main.map.y1) * main.map.scale
   UI:Press("RightButton"); assert(#UI.plan.marks == 2 and UI.plan.marks[1].kind == "C", "a right-click takes the arrow away")
   UI:Undo(); assert(#UI.plan.marks == 3)
+  -- Drawings move whole, words also by their ends; a click on words changes them.
+  local before = UI.plan.text
+  UI:Tool("move"); drag(-10, -10, -8, -13)
+  assert(table.concat(UI.plan.marks[1].at, " ") == "-8 -13 -2 -1", table.concat(UI.plan.marks[1].at, " "))
+  drag(9, 5, 11, 6); assert(table.concat(UI.plan.marks[2].at, " ") == "7 6 4", "a circle keeps its size")
+  drag(-8, -13, -9000, -13); assert(UI.plan.marks[1].at[1] == -P.MAX_YARDS and UI.plan.marks[1].at[3] == 6 - P.MAX_YARDS, "whole at the edge")
+  UI:Undo(); UI:Undo(); UI:Undo(); assert(UI.plan.text == before)
+  local box = main.editor.under.write
+  box.ClearFocus = function(e) e.scripts.OnEditFocusLost() end
+  local function type(text) box.scripts.OnEditFocusGained(); box:SetText(text); box:ClearFocus() end
+  UI:Tool("T"); drag(-20, 14, -20, 14); type("Stack over here")
+  local said = UI.plan.marks[4]
+  assert(said.text == "Stack over here" and said.at[1] == -20)
+  local beside = -20 + 40 / main.map.scale
+  drag(beside, 14, beside + 3, 12)
+  said = UI.plan.marks[4]
+  assert(#UI.plan.marks == 4 and said.at[1] == -17 and said.at[2] == 12 and said.text == "Stack over here", "words move")
+  drag(-17, 12, -17, 12); assert(box:GetText() == "Stack over here"); type("Spread")
+  assert(#UI.plan.marks == 4 and UI.plan.marks[4].text == "Spread" and UI.plan.marks[4].at[1] == -17, "words change")
+  drag(-17, 12, -17, 12); type(""); assert(#UI.plan.marks == 3, "no words, no drawing")
+  -- Notes: one click from the plan to the box of the phase in view.
+  UI:Edit(false); assert(main.addNote.shown and main.addNote.label:GetText() == "Edit notes")
+  local note, focused = main.editor.moment.note, false
+  note.SetFocus = function() focused = true end
+  main.addNote.scripts.OnClick(); assert(UI.editing and focused and not main.addNote.shown)
+  note.ClearFocus = function(e) e.scripts.OnEditFocusLost() end
+  note.scripts.OnEditFocusGained(); note:SetText("Totems ~ down;\nthen spread"); note:ClearFocus()
+  assert(UI.plan.moments[1].note:find("Totems") and UI.plan.moments[1].note:find("then spread"), UI.plan.moments[1].note)
+  assert(table.concat(UI:CardLines(UI.plan, {}, "Me"), " "):find("then spread"), "raiders read it on their card")
+  UI:Undo(); UI:Tool("move")
   -- Words. What is still being typed counts when the leader clicks elsewhere.
   local title = main.editor.moment.title
   title.scripts.OnEditFocusGained(); title:SetText("Go ~ | now;,")

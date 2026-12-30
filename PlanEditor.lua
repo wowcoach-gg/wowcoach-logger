@@ -16,11 +16,11 @@ local JOBS, GROUPS = 4, 7   -- rows shown at once
 local UNDO = 40             -- changes that can be taken back
 
 local HINTS = {
-  move = "Drag a group to where it stands at this moment. In Setup you change where it starts.",
+  move = "Drag a group, words or any drawing. In Setup you change where a group starts.",
   A = "Press where the arrow begins, let go where it points.",
   L = "Press and draw.",
   C = "Press in the middle and pull it as wide as it should be.",
-  T = "Click where the words go, type, then press Enter.",
+  T = "Click where the words go, type, then press Enter. Drag words to move them, click them to change them.",
   M = "Click where the sign goes. Each sign is once on a map.",
 }
 
@@ -168,7 +168,7 @@ function UI:BuildEditor()
   box(t, PANEL[1], PANEL[2], PANEL[3])
   t.tools, t.signs, t.pens = {}, {}, {}
   local x = 16
-  for _, one in ipairs({ { "move", "Move groups", 92 }, { "A", "Arrow", 56 }, { "L", "Draw", 52 }, { "C", "Circle", 56 }, { "T", "Words", 56 } }) do
+  for _, one in ipairs({ { "move", "Move", 52 }, { "A", "Arrow", 56 }, { "L", "Draw", 52 }, { "C", "Circle", 56 }, { "T", "Words", 56 } }) do
     local b = tool(t, one[2], one[3], function() self:Tool(one[1]) end)
     b:SetPoint("TOPLEFT", x, -11)
     t.tools[one[1]] = b
@@ -224,6 +224,7 @@ function UI:BuildEditor()
   t.touch = touch
   t.write = field(touch, 190, 24, "Words, then Enter")
   t.write:SetMaxLetters(Plan.MAX_WORDS)
+  t.write:HookScript("OnEditFocusLost", function(e) e:Hide() end)
   t.write:Hide()
 
   -- In place of the job list: the words of the plan.
@@ -255,8 +256,12 @@ function UI:BuildEditor()
   m.title:SetPoint("TOPLEFT", 18, 0)
   m.when = field(m, 118, 26, "When, like 0:21")
   m.when:SetPoint("TOPRIGHT", -18, 0)
-  m.note = field(m, RIGHT - 36, 106, "What everybody does", true)
-  m.note:SetPoint("TOPLEFT", 18, -32)
+  local notes = words(m, "GameFontHighlight", GREY, 12)
+  notes:SetPoint("TOPLEFT", 18, -35)
+  notes:SetText("Notes for everybody")
+  m.note = field(m, RIGHT - 36, 84, "What the raid should know or do here", true)
+  m.note:SetPoint("TOPLEFT", 18, -54)
+  m.note:SetMaxLetters(Plan.MAX_NOTE)
   local function addMoment()
     if #self.plan.moments >= Plan.MAX_MOMENTS then return self:Status("A plan holds " .. Plan.MAX_MOMENTS .. " moments.") end
     local at = row()
@@ -446,6 +451,12 @@ function UI:Edit(on)
   if f:IsShown() and self.plan then self:Refresh() end
 end
 
+-- From the plan itself: the notes of the moment in view, ready to type.
+function UI:EditNote()
+  if not self.editing then self:Edit(true) end
+  if self.editing and row() > 0 then self.main.editor.moment.note:SetFocus() end
+end
+
 function UI:Tool(name, sign)
   self.tool, self.sign = name, sign or self.sign
   self.main.editor.under.write:Hide()
@@ -589,10 +600,25 @@ local function add(mark)
   end)
 end
 
+local write
+
+-- Opens the box for words on the map; save gets them.
+function write(text, px, py, save)
+  local e = UI.main.editor.under.write
+  e:ClearAllPoints()
+  e:SetPoint("TOPLEFT", math.max(4, math.min(px, LEFT - 200)), -math.max(4, py - 12))
+  e:Fill(text, function(new)
+    e:Hide()
+    save(new)
+  end)
+  e:Show()
+  e:SetFocus()
+end
+
 function UI:Press(key)
   self:Commit()
-  local map, write = self.main.map, self.main.editor.under.write
-  write:Hide()
+  local map = self.main.map
+  self.main.editor.under.write:Hide()
   if self.press then return end
   local x, y, px, py = map:Cursor()
   if key == "RightButton" then
@@ -602,23 +628,27 @@ function UI:Press(key)
   end
   if self.tool == "move" then
     local group, job = map:Under(px, py)
-    if not group and not job then return end
+    local mark = not group and not job and map:Mark(self.plan, row(), px, py) or nil
+    if not group and not job and not mark then return end
     -- A copy of the plan moves with the mouse: the raid's own copy, which may be
     -- the same table, never does.
     self.plan = Plan.Read(self.plan.text)
     self.viewed = self.plan
-    self.press = { group = group, job = job, px = px, py = py }
+    self.press = { group = group, job = job, mark = mark, px = px, py = py }
+    if mark then self:Grab(x, y) end
   elseif self.tool == "M" then
     add({ kind = "M", color = self.sign or 8, at = { round(x), round(y) } })
   elseif self.tool == "T" then
-    write:ClearAllPoints()
-    write:SetPoint("TOPLEFT", math.min(px, LEFT - 200), -math.max(4, py - 12))
-    write:Fill("", function(text)
-      write:Hide()
+    local mark = map:Mark(self.plan, row(), px, py)
+    if mark and self.plan.marks[mark].kind == "T" then
+      self.plan = Plan.Read(self.plan.text)
+      self.viewed = self.plan
+      self.press = { mark = mark, write = true, px = px, py = py }
+      return self:Grab(x, y)
+    end
+    write("", px, py, function(text)
       if not text:match("^%s*$") then add({ kind = "T", color = self.pen, at = { round(x), round(y) }, text = text }) end
     end)
-    write:Show()
-    write:SetFocus()
   else
     self.press = { px = px, py = py, points = { { px, py } } }
     map.draft = { kind = self.tool, color = self.pen, at = { x, y, self.tool == "C" and 0.1 or x, self.tool ~= "C" and y or nil } }
@@ -626,15 +656,40 @@ function UI:Press(key)
 end
 
 -- While the button is down.
+-- A drawing under the mouse is about to move: remember where it was.
+function UI:Grab(x, y)
+  local press, at = self.press, self.plan.marks[self.press.mark].at
+  press.x0, press.y0, press.px0, press.py0, press.at = x, y, press.px, press.py, {}
+  for i, v in ipairs(at) do press.at[i] = v end
+end
+
+-- The whole drawing by the same way. It stops at the edge without losing its shape.
+local function shifted(mark, from, dx, dy)
+  local last = mark.kind == "C" and 2 or #from
+  local function within(first, by)
+    for i = first, last, 2 do by = math.max(-Plan.MAX_YARDS - from[i], math.min(Plan.MAX_YARDS - from[i], by)) end
+    return by
+  end
+  dx, dy = within(1, dx), within(2, dy)
+  local out = {}
+  for i, v in ipairs(from) do out[i] = i > last and v or round(v + (i % 2 == 1 and dx or dy)) end
+  return out
+end
+
 function UI:Pull()
   local press = self.press
   if not press then return end
   local map = self.main.map
   local x, y, px, py = map:Cursor()
   if px == press.px and py == press.py then return end
+  -- A click on a drawing that shakes a little is still a click.
+  if press.mark and not press.moved and (px - press.px0) ^ 2 + (py - press.py0) ^ 2 < 9 then return end
   press.px, press.py, press.moved = px, py, true
   local plan, moment = self.plan, self.plan.moments[row()]
-  if press.job then
+  if press.mark then
+    local mark = plan.marks[press.mark]
+    mark.at = shifted(mark, press.at, x - press.x0, y - press.y0)
+  elseif press.job then
     plan.jobs[press.job].at = { x = x, y = y }
   elseif press.group then
     for _, spot in ipairs(plan.spots) do
@@ -667,10 +722,21 @@ function UI:Release()
   if not press.moved then
     -- A click without a pull: a circle of five yards, and nothing else.
     if draft and draft.kind == "C" then return add({ kind = "C", color = draft.color, at = { round(draft.at[1]), round(draft.at[2]), 5 } }) end
-    return self:Refresh()
+    self:Refresh()
+    if press.write then
+      write(self.plan.marks[press.mark].text, press.px0, press.py0, function(text)
+        self:Change(function(doc)
+          if text:match("^%s*$") then table.remove(doc.marks, press.mark) else doc.marks[press.mark].text = text end
+        end)
+      end)
+    end
+    return
   end
   local at, x, y = row(), press.x, press.y
-  if press.job then
+  if press.mark then
+    local to = self.plan.marks[press.mark].at
+    if not self:Change(function(doc) doc.marks[press.mark].at = to end) then self:Refresh() end
+  elseif press.job then
     self:Change(function(doc) Edit.MovePerson(doc, press.job, x, y) end)
   elseif press.group then
     -- Dropped where it was: the copy that moved with the mouse goes.
