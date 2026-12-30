@@ -1,4 +1,4 @@
--- Offline tests for WowCoach Logger against a fake WoW API.
+-- Offline tests for WowCoach against a fake WoW API.
 -- Run: lua5.1 tests/logger_test.lua
 
 local ADDON_DIR = (arg and arg[1]) or "./"
@@ -38,8 +38,8 @@ local function reset()
     timers = {}, time = 0, starts = 0, errors = {}, chat = {}, popups = {}, frames = {}, cvarSets = 0,
     calls = {}, refused = 0,
   }
-  _G.WowCoachLoggerDB = nil
-  _G.WowCoachLogger = nil
+  _G.WowCoachDB = nil
+  _G.WowCoach = nil
   _G.DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) table.insert(world.chat, m) end }
   _G.UIParent = fakeFrame()
   _G.CreateFrame = function() local f = fakeFrame(); table.insert(world.frames, f); return f end
@@ -109,7 +109,7 @@ local function reset()
 end
 
 -- Runs fn as if it was called from the given stack (innermost line first).
-local OWN_LINES = "[Interface/AddOns/WowCoachLogger/Core.lua]:700: in function <...>\n[C]: in function 'LoggingCombat'\n"
+local OWN_LINES = "[Interface/AddOns/WowCoach/Core.lua]:700: in function <...>\n[C]: in function 'LoggingCombat'\n"
 local function from(stack, fn)
   _G.debugstack = function() return OWN_LINES .. stack end
   fn()
@@ -148,16 +148,16 @@ local function load(saved, setup, keepLogging, charSaved)
     world.time = t
   end
   if setup then setup() end
-  _G.WowCoachLoggerDB = saved
-  _G.WowCoachLoggerCharDB = charSaved
+  _G.WowCoachDB = saved
+  _G.WowCoachCharDB = charSaved
   local ns = {}
   for _, file in ipairs({ "Core.lua", "Options.lua" }) do
     local chunk = assert(loadfile(ADDON_DIR .. file))
-    chunk("WowCoachLogger", ns)
+    chunk("WowCoach", ns)
   end
   local WCL = ns.WCL
   WCL.fire = function(event, ...) WCL.eventFrame.scripts.OnEvent(WCL.eventFrame, event, ...) end
-  WCL.fire("ADDON_LOADED", "WowCoachLogger")
+  WCL.fire("ADDON_LOADED", "WowCoach")
   return WCL, ns
 end
 
@@ -356,17 +356,17 @@ end)
 test("a remembered no never runs out while the player is still inside", function()
   local WCL = load({ mode = "ask" })
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  local ask = popups("WOWCOACH_LOGGER_ASK")[1]
-  StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnCancel(nil, ask.data, "clicked")
+  local ask = popups("WOWCOACH_ASK")[1]
+  StaticPopupDialogs.WOWCOACH_ASK.OnCancel(nil, ask.data, "clicked")
   for _ = 1, 6 do advance(1800); WCL.fire("PLAYER_DEAD"); WCL.fire("PLAYER_ALIVE") end
-  assert(#popups("WOWCOACH_LOGGER_ASK") == 1, "not asked again after 3 hours inside")
+  assert(#popups("WOWCOACH_ASK") == 1, "not asked again after 3 hours inside")
   assert(not world.logging)
 end)
 
 test("a fresh run of the same dungeon records again", function()
   local WCL = load()
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
   advance(11 * 60); WCL.fire("ZONE_CHANGED_NEW_AREA")
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
@@ -376,7 +376,7 @@ end)
 test("back in the same dungeon soon after a stop: not recorded, and told why once", function()
   local WCL = load()
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   assert(chatHas("it stays off in The Deadmines until you type /wowcoach start"))
   leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
   advance(120)
@@ -390,32 +390,32 @@ test("ask mode asks once and remembers no for this visit", function()
   local WCL = load({ mode = "ask" })
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
   assert(not world.logging)
-  local ask = popups("WOWCOACH_LOGGER_ASK")[1]
+  local ask = popups("WOWCOACH_ASK")[1]
   assert(ask and ask.arg == "The Deadmines")
   WCL.fire("ZONE_CHANGED_NEW_AREA")
-  assert(#popups("WOWCOACH_LOGGER_ASK") == 1, "asked only once")
-  StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnCancel(nil, ask.data, "clicked")
-  StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnHide({ data = ask.data })
+  assert(#popups("WOWCOACH_ASK") == 1, "asked only once")
+  StaticPopupDialogs.WOWCOACH_ASK.OnCancel(nil, ask.data, "clicked")
+  StaticPopupDialogs.WOWCOACH_ASK.OnHide({ data = ask.data })
   WCL.fire("PLAYER_ALIVE")
   leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_UNGHOST")
   assert(not world.logging)
-  assert(#popups("WOWCOACH_LOGGER_ASK") == 1, "not asked again after a corpse run")
+  assert(#popups("WOWCOACH_ASK") == 1, "not asked again after a corpse run")
 end)
 
 test("Escape on the ask popup means not now: not asked again this visit", function()
   local WCL = load({ mode = "ask" })
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  local ask = popups("WOWCOACH_LOGGER_ASK")[1]
-  assert(StaticPopupDialogs.WOWCOACH_LOGGER_ASK.noCancelOnEscape)
-  StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnHide({}, ask.data)   -- Escape only hides it
+  local ask = popups("WOWCOACH_ASK")[1]
+  assert(StaticPopupDialogs.WOWCOACH_ASK.noCancelOnEscape)
+  StaticPopupDialogs.WOWCOACH_ASK.OnHide({}, ask.data)   -- Escape only hides it
   assert(WCL.askingKey == nil)
   assert(chatHas("not recording for now"))
   WCL.fire("ZONE_CHANGED_NEW_AREA")
-  assert(#popups("WOWCOACH_LOGGER_ASK") == 1)
+  assert(#popups("WOWCOACH_ASK") == 1)
   assert(WCL.state.declined == nil, "not stored as a no")
   enter("party", "Shadowfang Keep", 33); WCL.fire("PLAYER_ENTERING_WORLD")
-  assert(#popups("WOWCOACH_LOGGER_ASK") == 2, "asked in the next instance")
+  assert(#popups("WOWCOACH_ASK") == 2, "asked in the next instance")
 end)
 
 test("a popup that can't show leaves nothing stuck", function()
@@ -425,23 +425,23 @@ test("a popup that can't show leaves nothing stuck", function()
   assert(WCL.askingKey == nil)
   world.popupsFull = false
   WCL.fire("ZONE_CHANGED_NEW_AREA")
-  assert(#popups("WOWCOACH_LOGGER_ASK") == 1)
+  assert(#popups("WOWCOACH_ASK") == 1)
 end)
 
 test("ask mode yes starts logging", function()
   local WCL = load({ mode = "ask" })
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  local ask = popups("WOWCOACH_LOGGER_ASK")[1]
-  StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnAccept(nil, ask.data)
+  local ask = popups("WOWCOACH_ASK")[1]
+  StaticPopupDialogs.WOWCOACH_ASK.OnAccept(nil, ask.data)
   assert(world.logging)
 end)
 
 test("a late yes after leaving does nothing", function()
   local WCL = load({ mode = "ask" })
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  local ask = popups("WOWCOACH_LOGGER_ASK")[1]
+  local ask = popups("WOWCOACH_ASK")[1]
   leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
-  StaticPopupDialogs.WOWCOACH_LOGGER_ASK.OnAccept(nil, ask.data)
+  StaticPopupDialogs.WOWCOACH_ASK.OnAccept(nil, ask.data)
   assert(not world.logging)
 end)
 
@@ -455,7 +455,7 @@ end)
 test("switching mode off inside stops with a neutral message", function()
   local WCL = load({ stopDelay = 0 })
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  SlashCmdList.WOWCOACHLOGGER("mode off")
+  SlashCmdList.WOWCOACH("mode off")
   assert(not world.logging)
   assert(chatHas("stopped recording"))
   assert(not chatHas("you left"))
@@ -554,34 +554,34 @@ end)
 test("slash start outside a chosen place is the player's log", function()
   local WCL = load()
   leave(); WCL.fire("PLAYER_ENTERING_WORLD")
-  SlashCmdList.WOWCOACHLOGGER("start")
+  SlashCmdList.WOWCOACH("start")
   assert(world.logging)
   assert(chatHas("recording a combat log."), "no zone name in the open world")
   assert(not WCL.state.startedByUs)
   advance(3600); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(3600)
   assert(world.logging)
-  SlashCmdList.WOWCOACHLOGGER("start")
+  SlashCmdList.WOWCOACH("start")
   assert(chatHas("already recording"))
 end)
 
 test("slash stop inside is respected for this visit", function()
   local WCL = load()
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  SlashCmdList.WOWCOACHLOGGER("  STOP ")
+  SlashCmdList.WOWCOACH("  STOP ")
   assert(not world.logging)
   WCL.fire("ZONE_CHANGED_NEW_AREA")
   assert(not world.logging)
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   assert(chatHas("not recording."))
 end)
 
 test("slash mode and status work", function()
   local WCL = load()
-  SlashCmdList.WOWCOACHLOGGER("mode ask")
+  SlashCmdList.WOWCOACH("mode ask")
   assert(WCL.db.mode == "ask")
-  SlashCmdList.WOWCOACHLOGGER("status")
+  SlashCmdList.WOWCOACH("status")
   assert(chatHas("Idle. This location isn't selected."))
-  SlashCmdList.WOWCOACHLOGGER("mode nonsense")
+  SlashCmdList.WOWCOACH("mode nonsense")
   assert(WCL.db.mode == "ask")
 end)
 
@@ -589,9 +589,9 @@ test("welcome shows once; Escape does not open options", function()
   local WCL = load()
   leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(5)
   WCL.fire("PLAYER_ENTERING_WORLD"); advance(5)
-  assert(#popups("WOWCOACH_LOGGER_WELCOME") == 1)
+  assert(#popups("WOWCOACH_WELCOME") == 1)
   assert(WCL.db.welcomed)
-  local dialog = StaticPopupDialogs.WOWCOACH_LOGGER_WELCOME
+  local dialog = StaticPopupDialogs.WOWCOACH_WELCOME
   assert(dialog.OnCancel == nil, "Escape only closes it")
   assert(dialog.button3 == "Options" and type(dialog.OnAlt) == "function")
 end)
@@ -620,8 +620,8 @@ test("a client without LoggingCombat loads and says so", function()
   local WCL = load(nil, function() _G.LoggingCombat = nil end)
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
   assert(chatHas("doesn't let addons turn on the combat log"))
-  SlashCmdList.WOWCOACHLOGGER("start")
-  assert(StaticPopupDialogs.WOWCOACH_LOGGER_ASK, "popups still defined")
+  SlashCmdList.WOWCOACH("start")
+  assert(StaticPopupDialogs.WOWCOACH_ASK, "popups still defined")
 end)
 
 test("options page builds and its buttons change settings", function()
@@ -646,7 +646,7 @@ end)
 test("a log left on outside for over an hour gets one reminder", function()
   local WCL = load()
   leave(); WCL.fire("PLAYER_ENTERING_WORLD")
-  SlashCmdList.WOWCOACHLOGGER("start")
+  SlashCmdList.WOWCOACH("start")
   advance(3500)
   assert(not chatHas("over an hour"))
   advance(300)
@@ -663,7 +663,7 @@ test("no long-log reminder when the open world is a chosen place or the option i
   assert(not chatHas("over an hour"))
   local WCL2 = load({ longLogReminder = false })
   leave(); WCL2.fire("PLAYER_ENTERING_WORLD")
-  SlashCmdList.WOWCOACHLOGGER("start")
+  SlashCmdList.WOWCOACH("start")
   advance(2 * 3600)
   assert(not chatHas("over an hour"))
 end)
@@ -679,11 +679,11 @@ end)
 
 test("status explains the settings; help and unknown commands answer", function()
   local WCL = load()
-  SlashCmdList.WOWCOACHLOGGER("status")
+  SlashCmdList.WOWCOACH("status")
   assert(chatHas("Records automatically in dungeons, raids, stops 2 minutes after you leave. Advanced Combat Logging is off."))
-  SlashCmdList.WOWCOACHLOGGER("help")
+  SlashCmdList.WOWCOACH("help")
   assert(chatHas("Key Bindings"))
-  SlashCmdList.WOWCOACHLOGGER("bogus")
+  SlashCmdList.WOWCOACH("bogus")
   assert(chatHas("unknown command"))
 end)
 
@@ -691,11 +691,11 @@ test("the key binding starts and stops recording", function()
   local WCL = load()
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
   assert(world.logging)
-  WowCoachLogger_Toggle()
+  WowCoach_Toggle()
   assert(not world.logging)
-  WowCoachLogger_Toggle()
+  WowCoach_Toggle()
   assert(world.logging)
-  assert(BINDING_NAME_WOWCOACHLOGGER_TOGGLE)
+  assert(BINDING_NAME_WOWCOACH_TOGGLE)
 end)
 
 test("another addon re-calling LoggingCombat(true) doesn't take our log away", function()
@@ -728,7 +728,7 @@ end)
 test("remembered answers belong to one character", function()
   local WCL = load()
   enter("party", "The Deadmines", 36); WCL.fire("PLAYER_ENTERING_WORLD")
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   local alt = load(WCL.db, nil, false, nil)   -- another character, same account settings
   enter("party", "The Deadmines", 36); alt.fire("PLAYER_ENTERING_WORLD")
   assert(world.logging)
@@ -778,7 +778,7 @@ end)
 
 test("status in mode off reads right", function()
   load({ mode = "off" })
-  SlashCmdList.WOWCOACHLOGGER("status")
+  SlashCmdList.WOWCOACH("status")
   assert(chatHas("Automatic recording is off, so it records only when you start it."))
 end)
 
@@ -799,7 +799,7 @@ test("welcome counts as shown only once it really showed", function()
   world.popupsFull = false
   WCL.fire("PLAYER_ENTERING_WORLD"); advance(5)
   assert(WCL.db.welcomed)
-  assert(#popups("WOWCOACH_LOGGER_WELCOME") == 1)
+  assert(#popups("WOWCOACH_WELCOME") == 1)
 end)
 
 test("the minimap button opens the plan on a click and the options on a right-click", function()
@@ -815,20 +815,20 @@ test("the minimap button opens the plan on a click and the options on a right-cl
   _G.IsShiftKeyDown = nil
   -- The same in the game's own addon menu, also if it doesn't say which button.
   world.chat = {}
-  WowCoachLogger_OnCompartmentClick("WowCoachLogger", "LeftButton"); assert(plan == 2)
-  WowCoachLogger_OnCompartmentClick("WowCoachLogger"); assert(plan == 3 and #world.chat == 0)
-  WowCoachLogger_OnCompartmentClick("WowCoachLogger", "RightButton"); assert(plan == 3 and chatHas("status | start"))
+  WowCoach_OnCompartmentClick("WowCoach", "LeftButton"); assert(plan == 2)
+  WowCoach_OnCompartmentClick("WowCoach"); assert(plan == 3 and #world.chat == 0)
+  WowCoach_OnCompartmentClick("WowCoach", "RightButton"); assert(plan == 3 and chatHas("status | start"))
   local lines = {}
   _G.GameTooltip = fakeFrame(); GameTooltip.AddLine = function(_, text) table.insert(lines, text) end
   b.scripts.OnEnter(b); assert(table.concat(lines, "|"):find("Click: raid plan|Shift-click to start or stop recording. Right-click for options.", 1, true), table.concat(lines, "|"))
-  WowCoachLogger_OnCompartmentEnter("WowCoachLogger", b); assert(lines[#lines] == "Right-click: options", lines[#lines])
-  WowCoachLogger_OnCompartmentLeave(); assert(not GameTooltip.shown)
+  WowCoach_OnCompartmentEnter("WowCoach", b); assert(lines[#lines] == "Right-click: options", lines[#lines])
+  WowCoach_OnCompartmentLeave(); assert(not GameTooltip.shown)
 end)
 
 test("a game without a minimap still loads, and a click never fails without the plan window", function()
   local WCL = load(nil, function() _G.Minimap = nil end)
   assert(not WCL.minimapDot)
-  WowCoachLogger_OnCompartmentClick("WowCoachLogger", "LeftButton"); assert(chatHas("status | start"))
+  WowCoach_OnCompartmentClick("WowCoach", "LeftButton"); assert(chatHas("status | start"))
 end)
 
 local function off() LoggingCombat(false) end
@@ -897,7 +897,7 @@ end)
 
 test("/wowcoach stop holds even if another addon then toggles logging", function()
   local WCL = deadmines()
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   advance(15)
   from(VIGIL, on); from(VIGIL, off)
   advance(60); WCL.fire("ZONE_CHANGED_NEW_AREA")
@@ -907,7 +907,7 @@ end)
 test("/wowcoach stop during the wait cancels turning it back on", function()
   local WCL = deadmines()
   from(VIGIL, off)
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   advance(60); WCL.fire("ZONE_CHANGED_NEW_AREA")
   assert(not world.logging)
 end)
@@ -963,7 +963,7 @@ test("minimap dot: grey outside, red while recording, amber when it should be", 
   assert(world.logging and dot.state == "recording", "click starts")
   dot.scripts.OnClick(dot, "LeftButton")
   assert(not world.logging and dot.state == "missing", "click stops")
-  SlashCmdList.WOWCOACHLOGGER("mode off")
+  SlashCmdList.WOWCOACH("mode off")
   assert(dot.state == "idle", "nothing expected with automatic recording off")
   WCL.db.minimap = false; WCL:Notify()
   assert(not dot.shown)
@@ -997,7 +997,7 @@ test("controller interface: the welcome is a chat line, shown once", function()
   leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(10)
   WCL.fire("PLAYER_ENTERING_WORLD"); advance(10)
   assert(#world.popups == 0)
-  assert(countChat("WowCoach Logger is ready") == 1 and WCL.db.welcomed)
+  assert(countChat("WowCoach is ready") == 1 and WCL.db.welcomed)
 end)
 
 test("controller interface: ask mode asks in chat, once per visit", function()
@@ -1014,13 +1014,13 @@ end)
 
 test("controller interface: options are never opened from our code", function()
   local WCL = load(nil, controller)
-  SlashCmdList.WOWCOACHLOGGER("")
+  SlashCmdList.WOWCOACH("")
   WCL.minimapDot.scripts.OnClick(WCL.minimapDot, "RightButton")
-  WowCoachLogger_OnCompartmentClick()
+  WowCoach_OnCompartmentClick()
   assert(not world.settingsOpened)
-  assert(countChat("Options > AddOns > WowCoach Logger") == 3)
+  assert(countChat("Options > AddOns > WowCoach") == 3)
   _G.C_InputInterfaceStyle.GetCurrentStyle = function() return 0 end
-  SlashCmdList.WOWCOACHLOGGER("")
+  SlashCmdList.WOWCOACH("")
   assert(world.settingsOpened, "mouse and keyboard still opens them")
 end)
 
@@ -1076,7 +1076,7 @@ test("a rejected automatic stop keeps the run until a confirmed stop", function(
   assert(world.logging and WCL.state.startedByUs and WCL.state.run)
   assert(chatHas("still recording") and not chatHas("recording stopped"))
   world.rejectStop = false
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   assert(not world.logging and countChat("The Deadmines, 10 min") == 1)
 end)
 
@@ -1084,7 +1084,7 @@ test("a rejected manual stop does not mark the instance as skipped", function()
   local WCL = deadmines()
   advance(30)
   world.rejectStop = true
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   assert(world.logging and WCL.state.startedByUs and not WCL.state.manualOff)
   assert(not chatHas("stays off") and chatHas("still recording"))
 end)
@@ -1103,11 +1103,11 @@ test("over the limit: a start by hand in the open world waits, and stop cancels 
   local WCL = load()
   leave(); WCL.fire("PLAYER_ENTERING_WORLD"); advance(20)
   useUpLimit()
-  SlashCmdList.WOWCOACHLOGGER("start")
+  SlashCmdList.WOWCOACH("start")
   advance(12)
   assert(world.logging and not WCL.state.startedByUs, "the player's log")
-  SlashCmdList.WOWCOACHLOGGER("stop"); advance(20); useUpLimit()
-  SlashCmdList.WOWCOACHLOGGER("start"); SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop"); advance(20); useUpLimit()
+  SlashCmdList.WOWCOACH("start"); SlashCmdList.WOWCOACH("stop")
   advance(30)
   assert(not world.logging)
 end)
@@ -1115,7 +1115,7 @@ end)
 test("over the limit when stopping by hand: stops later and stays off", function()
   local WCL = deadmines()
   advance(20); useUpLimit()
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   advance(12); WCL.fire("ZONE_CHANGED_NEW_AREA"); advance(20)
   assert(not world.logging)
 end)
@@ -1236,8 +1236,8 @@ test("exit prompt hands the log to the player without changing future defaults",
   local WCL = load({askToKeep = true})
   enter("party", "Dungeon", 1); WCL.fire("PLAYER_ENTERING_WORLD")
   advance(90); leave(); WCL.fire("ZONE_CHANGED_NEW_AREA")
-  local data = popups("WOWCOACH_LOGGER_KEEP")[1].data
-  StaticPopupDialogs.WOWCOACH_LOGGER_KEEP.OnAccept(nil, data)
+  local data = popups("WOWCOACH_KEEP")[1].data
+  StaticPopupDialogs.WOWCOACH_KEEP.OnAccept(nil, data)
   advance(130)
   assert(world.logging and not WCL.state.startedByUs and not WCL.stopPending)
   assert(WCL.db.stopDelay == 120 and WCL.db.stopWhen == "leave")
@@ -1346,12 +1346,12 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   _G.GetBuildInfo = function() return "1.60.1", "1", "", 16001 end
   _G.WowCoachPlanDB, _G.UISpecialFrames = nil, {}
   local files = {}
-  for line in io.lines(ADDON_DIR .. "WowCoachLogger.toc") do
+  for line in io.lines(ADDON_DIR .. "WowCoach.toc") do
     local file = line:match("^([%w]+%.lua)%s*$")
     if file then files[#files + 1] = file end
   end
   assert(table.concat(files, " ") == "Core.lua Options.lua Plan.lua PlanMaps.lua PlanWindow.lua", table.concat(files, " "))
-  for i = 3, #files do assert(loadfile(ADDON_DIR .. files[i]))("WowCoachLogger", ns) end
+  for i = 3, #files do assert(loadfile(ADDON_DIR .. files[i]))("WowCoach", ns) end
 
   local dot = WCL.minimapDot
   dot.scripts.OnClick(dot, "LeftButton")
@@ -1396,7 +1396,7 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   _G.IsShiftKeyDown = function() return true end
   dot.scripts.OnClick(dot, "LeftButton")
   assert(world.logging and dot.state == "recording" and not main.shown, "Shift-click only records")
-  SlashCmdList.WOWCOACHLOGGER("stop")
+  SlashCmdList.WOWCOACH("stop")
   assert(not world.logging, "the other commands still arrive")
   for _, key in ipairs(kept) do _G[key] = before[key] end
 end)
@@ -1409,11 +1409,11 @@ local function start(build)
   _G.GameTooltip = fakeFrame()
   local lines, ns = {}, {}
   GameTooltip.AddLine = function(_, line) table.insert(lines, line) end
-  _G.WowCoachLoggerDB, _G.WowCoachLoggerCharDB, _G.WowCoachPlanDB = nil, nil, nil
-  for _, file in ipairs({ "Core.lua", "Options.lua", "Plan.lua", "PlanWindow.lua" }) do assert(loadfile(ADDON_DIR .. file))("WowCoachLogger", ns) end
+  _G.WowCoachDB, _G.WowCoachCharDB, _G.WowCoachPlanDB = nil, nil, nil
+  for _, file in ipairs({ "Core.lua", "Options.lua", "Plan.lua", "PlanWindow.lua" }) do assert(loadfile(ADDON_DIR .. file))("WowCoach", ns) end
   local planEvents = ns.PlanUI.eventFrame
   planEvents.UnregisterAllEvents = function(self) self.events = {} end
-  ns.WCL.eventFrame.scripts.OnEvent(ns.WCL.eventFrame, "ADDON_LOADED", "WowCoachLogger")
+  ns.WCL.eventFrame.scripts.OnEvent(ns.WCL.eventFrame, "ADDON_LOADED", "WowCoach")
   _G.GetBuildInfo = before
   return ns, planEvents, lines
 end
@@ -1428,8 +1428,8 @@ test("Retail has no raid plans yet: a click records, and nothing of the planner 
   WCL:ShowDotTooltip()
   local tip = table.concat(lines, "|")
   assert(tip:find("|Click to start or stop recording.", 1, true) and not tip:find("raid plan", 1, true), tip)
-  world.chat = {}; SlashCmdList.WOWCOACHLOGGER("help"); assert(not chatHas("plan"))
-  world.chat = {}; SlashCmdList.WOWCOACHLOGGER("plan"); assert(chatHas("unknown command"))
+  world.chat = {}; SlashCmdList.WOWCOACH("help"); assert(not chatHas("plan"))
+  world.chat = {}; SlashCmdList.WOWCOACH("plan"); assert(chatHas("unknown command"))
 end)
 
 test("Forever keeps the planner: a click opens it and Shift-click records", function()
@@ -1442,12 +1442,12 @@ test("Forever keeps the planner: a click opens it and Shift-click records", func
   ns.PlanUI.main.close.scripts.OnClick(); assert(not ns.PlanUI.main.shown)
   WCL:ShowDotTooltip()
   assert(table.concat(lines, "|"):find("|Click: raid plan|Shift-click to start or stop recording.", 1, true))
-  SlashCmdList.WOWCOACHLOGGER("help"); assert(chatHas("/wowcoach plan"))
+  SlashCmdList.WOWCOACH("help"); assert(chatHas("/wowcoach plan"))
 end)
 
 test("every boss has the game's picture under the plan, in the right place", function()
   local ns = {}
-  assert(loadfile(ADDON_DIR .. "PlanMaps.lua"))("WowCoachLogger", ns)
+  assert(loadfile(ADDON_DIR .. "PlanMaps.lua"))("WowCoach", ns)
   local Maps, count = ns.PlanMaps, 0
   for encounter in pairs(Maps.bosses) do
     count = count + 1

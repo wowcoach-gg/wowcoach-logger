@@ -1,0 +1,20 @@
+## Interface: 120107, 16001
+## Title: WowCoach
+## Notes: Raid plans for WoW Forever, and automatic combat logging in dungeons and raids.
+## Author: WowCoach, LLC
+## Version: @project-version@
+## Category: Combat
+## SavedVariables: WowCoachDB, WowCoachPlanDB
+## SavedVariablesPerCharacter: WowCoachCharDB
+## IconTexture: Interface\AddOns\WowCoach\Logo
+## AddonCompartmentFunc: WowCoach_OnCompartmentClick
+## AddonCompartmentFuncOnEnter: WowCoach_OnCompartmentEnter
+## AddonCompartmentFuncOnLeave: WowCoach_OnCompartmentLeave
+## X-Website: https://forever.wowcoach.gg
+## X-License: MIT
+
+Core.lua
+Options.lua
+Plan.lua
+PlanMaps.lua
+PlanWindow.lua

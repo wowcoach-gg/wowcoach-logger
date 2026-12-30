@@ -12,8 +12,8 @@ end
 
 function ns.BuildOptions(WCL)
   if not CreateFrame then return end
-  local outer = CreateFrame("Frame", "WowCoachLoggerOptions")
-  outer.name = "WowCoach Logger"
+  local outer = CreateFrame("Frame", "WowCoachOptions")
+  outer.name = "WowCoach"
   -- Some Settings builds call these on every panel; they must exist.
   outer.OnCommit = function() end
   outer.OnDefault = function() end
@@ -24,7 +24,7 @@ function ns.BuildOptions(WCL)
   background:SetColorTexture(0.025, 0.055, 0.085, 0.98)
   -- Keep the live status and navigation visible even on short windows.
   local panel = outer
-  local scroll = CreateFrame("ScrollFrame", "WowCoachLoggerOptionsScroll", outer, "UIPanelScrollFrameTemplate")
+  local scroll = CreateFrame("ScrollFrame", "WowCoachOptionsScroll", outer, "UIPanelScrollFrameTemplate")
   scroll:SetPoint("TOPLEFT", 0, -142)
   scroll:SetPoint("BOTTOMRIGHT", -28, 4)
   local content = CreateFrame("Frame", nil, scroll)
@@ -120,7 +120,7 @@ function ns.BuildOptions(WCL)
   logo:SetSize(60, 60)
   logo:SetPoint("TOPLEFT", panel, "TOPLEFT", 28, y - 14)
   y = y - 16
-  place(label(panel, "WowCoach Logger", "GameFontNormalLarge"), 100, 27)
+  place(label(panel, "WowCoach", "GameFontNormalLarge"), 100, 27)
   local status = label(panel, "", "GameFontHighlight")
   status:SetWidth(296)
   status:SetWordWrap(true)

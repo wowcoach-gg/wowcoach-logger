@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The addon is now called WowCoach (it was WowCoach Logger), because it does more than record. Its folder is `WowCoach`: if you had a test version, delete the old `WowCoachLogger` folder, or both will record. Commands stay the same.
 - Raid plans, for WoW Forever: copy a plan from the website, type `/wowcoach plan` and paste it. Every job gets somebody whose class can do it, you change any name you like, and one button shows each raider with the addon their own job and place.
 - The plan lies on the game's own picture of the boss room. Click through the moments of the fight: the map shows who goes where, and the list shows who has a job then.
 - Every plan you open is kept, one per boss. Next week it is one click.

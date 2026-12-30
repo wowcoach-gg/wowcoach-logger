@@ -1,6 +1,12 @@
-**Automatic combat logging for WoW Retail and WoW Forever.** Enter a dungeon or raid and recording starts. Leave and a **two-minute countdown** begins. Step back inside before it ends to keep the same log. You can release and run back to your body without splitting the recording.
+**Automatic combat logging for WoW Retail and WoW Forever, and raid plans for WoW Forever.**
 
-WoW writes the files to your local `Logs` folder. WowCoach Logger never reads or uploads them. No account or companion app is required.
+Enter a dungeon or raid and recording starts. Leave and a **two-minute countdown** begins. Step back inside before it ends to keep the same log. You can release and run back to your body without splitting the recording.
+
+WoW writes the files to your local `Logs` folder. This addon never reads or uploads them. Logging needs no account or companion app.
+
+## Raid plans on WoW Forever
+
+Copy a plan from [forever.wowcoach.gg](https://forever.wowcoach.gg), type `/wowcoach plan` and paste it. You see the boss room with everybody's place, step by step through the fight, and a name for every job. One button shows each raider with the addon their own job and place. For everybody else, post the jobs in raid chat.
 
 ## See what’s recording
 
@@ -14,13 +20,13 @@ Prefer a timer on screen? Turn on the recording badge. You can hide the minimap 
 
 ## Where did my minimap icon go?
 
-Check **Display** in WowCoach Logger and make sure the minimap icon is enabled. Some addons move icons into a button bar.
+Check **Display** in WowCoach and make sure the minimap icon is enabled. Some addons move icons into a button bar.
 
 **OneForAll** users can left-click the OneForAll icon, hold **Shift + Alt**, and drag the WowCoach icon outside the bar. OneForAll remembers that choice. To put it back in the bar, open **Quality of Life → Kept on the minimap** in OneForAll.
 
 ## Choose what gets logged
 
-Type `/wowcoach` or open **Options → AddOns → WowCoach Logger**. With the controller interface, use the Options menu.
+Type `/wowcoach` or open **Options → AddOns → WowCoach**. With the controller interface, use the Options menu.
 
 Use **Recording** for the defaults, **Instance Rules** for exceptions, and **Display** for messages, the minimap icon and the on-screen timer.
 
@@ -57,10 +63,10 @@ Copy a plan from the website, click the minimap button or type `/wowcoach plan`,
 
 Check `/wowcoach status` first. The two-minute timer starts when you leave, even if you finished the last boss earlier. Returning to a selected location cancels the countdown.
 
-If you or another addon started logging before you entered, WowCoach Logger leaves that log under your control. Use one automatic logger at a time. If you need to stop immediately, use `/wowcoach stop`.
+If you or another addon started logging before you entered, WowCoach leaves that log under your control. Use one automatic logger at a time. If you need to stop immediately, use `/wowcoach stop`.
 
 ## Source code and support
 
-WowCoach Logger is open source under the MIT license. [View the source on GitHub](https://github.com/wowcoach-gg/wowcoach-logger).
+WowCoach is open source under the MIT license. [View the source on GitHub](https://github.com/wowcoach-gg/wowcoach-logger).
 
 [Report a bug](https://github.com/wowcoach-gg/wowcoach-logger/issues) and include your game version, the instance, what happened and what `/wowcoach status` showed. Please leave out character names and raw combat logs.

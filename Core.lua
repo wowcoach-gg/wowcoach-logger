@@ -1,4 +1,4 @@
--- WowCoach Logger: turns the combat log on where the player wants it and off
+-- WowCoach: turns the combat log on where the player wants it and off
 -- again when they leave. It never reads the log. This file sends nothing anywhere;
 -- PlanWindow.lua sends a raid plan to your group when the leader presses a button.
 -- It calls LoggingCombat, may change the advancedCombatLogging setting, and
@@ -9,10 +9,10 @@ ns = ns or {}
 
 local WCL = {}
 ns.WCL = WCL
-_G.WowCoachLogger = WCL
+_G.WowCoach = WCL
 
-WCL.LOGO = "Interface\\AddOns\\WowCoachLogger\\Logo"
-WCL.addonName = ADDON_NAME or "WowCoachLogger"
+WCL.LOGO = "Interface\\AddOns\\WowCoach\\Logo"
+WCL.addonName = ADDON_NAME or "WowCoach"
 
 -- Settings ---------------------------------------------------------------
 
@@ -110,7 +110,7 @@ local function copyDefaults(saved)
   for key, value in pairs(db.visited) do
     if type(key) ~= "string" or type(value) ~= "string" then db.visited[key] = nil end
   end
-  db.state = nil   -- per-visit state lives per character now (WowCoachLoggerCharDB)
+  db.state = nil   -- per-visit state lives per character now (WowCoachCharDB)
   return db
 end
 WCL.CopyDefaults = copyDefaults
@@ -534,7 +534,7 @@ end
 -- Starting and stopping ----------------------------------------------------
 
 function WCL:HideKeep()
-  if self.keepShown and StaticPopup_Hide then StaticPopup_Hide("WOWCOACH_LOGGER_KEEP") end
+  if self.keepShown and StaticPopup_Hide then StaticPopup_Hide("WOWCOACH_KEEP") end
   self.keepShown = nil
 end
 
@@ -663,7 +663,7 @@ function WCL:ScheduleStop()
   end))
   if self.db.askToKeep then
     if not self:UsesGamepadUI() and StaticPopup_Show then
-      self.keepShown = StaticPopup_Show("WOWCOACH_LOGGER_KEEP", nil, nil, { token = token })
+      self.keepShown = StaticPopup_Show("WOWCOACH_KEEP", nil, nil, { token = token })
     end
     if not self.keepShown then sayAlways("keep recording? Type /wowcoach keep before the timer ends.") end
   end
@@ -715,7 +715,7 @@ function WCL:ShowAsk(placeName, key)
     return
   end
   if not StaticPopup_Show then return end
-  local shown = StaticPopup_Show("WOWCOACH_LOGGER_ASK", placeName or "this instance", nil, { key = key, name = placeName })
+  local shown = StaticPopup_Show("WOWCOACH_ASK", placeName or "this instance", nil, { key = key, name = placeName })
   if not shown then return end   -- no free popup slot: try again on the next event
   self.askingKey = key
   self:Notify()
@@ -724,7 +724,7 @@ end
 function WCL:HideAsk()
   local asking = self.askingKey
   self.askingKey = nil
-  if asking and StaticPopup_Hide then StaticPopup_Hide("WOWCOACH_LOGGER_ASK") end
+  if asking and StaticPopup_Hide then StaticPopup_Hide("WOWCOACH_ASK") end
 end
 
 -- The popup went away without an answer (Escape, or another popup took its
@@ -1019,7 +1019,7 @@ WCL.FormatElapsed = formatElapsed
 
 function WCL:CreateIndicator()
   if self.indicator or not CreateFrame then return end
-  local frame = CreateFrame("Frame", "WowCoachLoggerIndicator", UIParent)
+  local frame = CreateFrame("Frame", "WowCoachIndicator", UIParent)
   frame:SetSize(180, 22)
   frame:SetFrameStrata("MEDIUM")
   frame:SetClampedToScreen(true)
@@ -1056,7 +1056,7 @@ function WCL:CreateIndicator()
   frame:SetScript("OnEnter", function(f)
     if not GameTooltip then return end
     GameTooltip:SetOwner(f, "ANCHOR_BOTTOM")
-    GameTooltip:AddLine("|T" .. self.LOGO .. ":20:20|t  WowCoach Logger")
+    GameTooltip:AddLine("|T" .. self.LOGO .. ":20:20|t  WowCoach")
     GameTooltip:AddLine(WCL:StatusText(), 1, 1, 1, true)
     GameTooltip:AddLine("Drag to move. Right-click for options.", 0.7, 0.7, 0.7, true)
     GameTooltip:Show()
@@ -1169,7 +1169,7 @@ end
 function WCL:ShowDotTooltip()
   if not GameTooltip or not self.minimapDot then return end
   GameTooltip:SetOwner(self.minimapDot, "ANCHOR_LEFT")
-  GameTooltip:AddLine("|T" .. self.LOGO .. ":20:20|t  WowCoach Logger")
+  GameTooltip:AddLine("|T" .. self.LOGO .. ":20:20|t  WowCoach")
   GameTooltip:AddLine(self:StatusText(), 1, 1, 1, true)
   local since = self:IsLogging() and self:RecordingSince()
   if since then GameTooltip:AddLine("Recording for " .. formatElapsed(now() - since), 1, 1, 1) end
@@ -1184,7 +1184,7 @@ function WCL:CreateMinimapDot()
   if self.minimapDot or not CreateFrame or not Minimap then return end
   -- Parented after it's made: the controller interface hooks CreateFrame and
   -- can end up running its own code inside ours when the parent is a game frame.
-  local dot = CreateFrame("Button", "WowCoachLoggerMinimapDot")
+  local dot = CreateFrame("Button", "WowCoachMinimapDot")
   dot:SetParent(Minimap)
   dot:SetSize(26, 26)
   dot:SetFrameStrata("MEDIUM")
@@ -1275,7 +1275,7 @@ function WCL:OpenOptions()
     return
   end
   if self:UsesGamepadUI() then
-    sayAlways("with the controller interface on, open the options from the game menu: Options > AddOns > WowCoach Logger. Or type /wowcoach help.")
+    sayAlways("with the controller interface on, open the options from the game menu: Options > AddOns > WowCoach. Or type /wowcoach help.")
     return
   end
   if self.optionsCategory and Settings and Settings.OpenToCategory then
@@ -1398,14 +1398,14 @@ function WCL:ClickTip(frame)
 end
 
 -- Menu entry in the game's addon compartment (no library needed).
-WowCoachLogger_OnCompartmentClick = safe(function(_, button) WCL:Click(button) end)
-WowCoachLogger_OnCompartmentEnter = safe(function(_, frame) WCL:ClickTip(frame) end)
-WowCoachLogger_OnCompartmentLeave = safe(function() if GameTooltip then GameTooltip:Hide() end end)
+WowCoach_OnCompartmentClick = safe(function(_, button) WCL:Click(button) end)
+WowCoach_OnCompartmentEnter = safe(function(_, frame) WCL:ClickTip(frame) end)
+WowCoach_OnCompartmentLeave = safe(function() if GameTooltip then GameTooltip:Hide() end end)
 
 -- Key binding (Bindings.xml): start or stop recording.
-BINDING_HEADER_WOWCOACHLOGGER = "WowCoach Logger"
-BINDING_NAME_WOWCOACHLOGGER_TOGGLE = "Start or stop recording"
-WowCoachLogger_Toggle = safe(function()
+BINDING_HEADER_WOWCOACH = "WowCoach"
+BINDING_NAME_WOWCOACH_TOGGLE = "Start or stop recording"
+WowCoach_Toggle = safe(function()
   if WCL.db then WCL:Slash(WCL:IsLogging() and "stop" or "start") end
 end)
 
@@ -1419,8 +1419,8 @@ function WCL:CreateBroker()
   if not LibStub then return end
   local lib = LibStub("LibDataBroker-1.1", true)
   if not lib then return end
-  local broker = lib:NewDataObject("WowCoach Logger", {
-    type = "data source", icon = self.LOGO, label = "WowCoach Logger",
+  local broker = lib:NewDataObject("WowCoach", {
+    type = "data source", icon = self.LOGO, label = "WowCoach",
     OnClick = function(_, button)
       if button == "RightButton" then self:OpenOptions()
       else self:Slash(self:IsLogging() and "stop" or "start") end
@@ -1459,11 +1459,11 @@ end
 
 function WCL:OnLoaded()
   pcall(dropPlans)
-  WowCoachLoggerDB = copyDefaults(WowCoachLoggerDB)
-  self.db = WowCoachLoggerDB
+  WowCoachDB = copyDefaults(WowCoachDB)
+  self.db = WowCoachDB
   self:SeedDifficulties()
-  WowCoachLoggerCharDB = validState(WowCoachLoggerCharDB)
-  self.state = WowCoachLoggerCharDB
+  WowCoachCharDB = validState(WowCoachCharDB)
+  self.state = WowCoachCharDB
   self.askedAt = now()
   local logging = self:CallGame()
   if logging == nil then self.logging = self.state.startedByUs end   -- no answer yet: trust the last session
@@ -1520,8 +1520,8 @@ function WCL:OnEvent(event, arg1, ...)
       C_Timer.After(4, safe(function()
         if self:UsesGamepadUI() then
           self.db.welcomed = true
-          sayAlways("WowCoach Logger is ready. By default, logging starts in dungeons and raids and stops two minutes after you leave. The minimap light turns red while recording. Type /wowcoach help for more.")
-        elseif StaticPopup_Show("WOWCOACH_LOGGER_WELCOME") then self.db.welcomed = true end
+          sayAlways("WowCoach is ready. By default, logging starts in dungeons and raids and stops two minutes after you leave. The minimap light turns red while recording. Type /wowcoach help for more.")
+        elseif StaticPopup_Show("WOWCOACH_WELCOME") then self.db.welcomed = true end
         self.welcomeScheduled = false
       end))
     end
@@ -1558,14 +1558,14 @@ if WCL.supported and hooksecurefunc then
 end
 
 if StaticPopupDialogs then
-  StaticPopupDialogs["WOWCOACH_LOGGER_KEEP"] = {
+  StaticPopupDialogs["WOWCOACH_KEEP"] = {
     text = "Keep recording until you stop manually? Otherwise the countdown will stop the log.",
     button1 = "Keep recording",
     button2 = "Use timer",
     OnAccept = safe(function(_, data) if data then WCL:KeepRecording(data.token) end end),
     timeout = 0, hideOnEscape = true, preferredIndex = 3,
   }
-  StaticPopupDialogs["WOWCOACH_LOGGER_ASK"] = {
+  StaticPopupDialogs["WOWCOACH_ASK"] = {
     text = "Record a combat log in %s?",
     button1 = YES or "Yes",
     button2 = NO or "No",
@@ -1581,8 +1581,8 @@ if StaticPopupDialogs then
     preferredIndex = 3,
   }
 
-  StaticPopupDialogs["WOWCOACH_LOGGER_WELCOME"] = {
-    text = "WowCoach Logger is ready.\n\nIt turns your combat log on when you enter a dungeon or raid and off a couple of minutes after you leave. It also turns on Advanced Combat Logging, so the log has health and positions.\n\nType /wowcoach any time to change when it records.",
+  StaticPopupDialogs["WOWCOACH_WELCOME"] = {
+    text = "WowCoach is ready.\n\nIt turns your combat log on when you enter a dungeon or raid and off a couple of minutes after you leave. It also turns on Advanced Combat Logging, so the log has health and positions.\n\nType /wowcoach any time to change when it records.",
     button1 = "Sounds good",
     button3 = "Options",
     OnAlt = safe(function() WCL:OpenOptions() end),
@@ -1593,10 +1593,10 @@ if StaticPopupDialogs then
   }
 end
 
-SLASH_WOWCOACHLOGGER1 = "/wowcoach"
-SLASH_WOWCOACHLOGGER2 = "/wowcoachlog"
+SLASH_WOWCOACH1 = "/wowcoach"
+SLASH_WOWCOACH2 = "/wowcoachlog"
 if SlashCmdList then
-  SlashCmdList["WOWCOACHLOGGER"] = safe(function(input)
+  SlashCmdList["WOWCOACH"] = safe(function(input)
     if WCL.db then WCL:Slash(input) end
   end)
 end
