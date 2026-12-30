@@ -964,6 +964,20 @@ function UI:Build()
   f.status:SetWidth(WIDTH - 44)
   f.status:SetWordWrap(false)
 
+  -- Darkens the window while a card is open. A click on it closes the card.
+  f.veil = CreateFrame("Button", nil, f)
+  f.veil:SetAllPoints(f)
+  f.veil:SetFrameLevel((f:GetFrameLevel() or 1) + 60)
+  local shadow = f.veil:CreateTexture(nil, "BACKGROUND")
+  shadow:SetAllPoints(f.veil)
+  shadow:SetColorTexture(0, 0, 0, 0.72)
+  f.veil:SetScript("OnClick", safe(function()
+    if self.card then self.card:Hide() end
+    if self.checkCard then self.checkCard:Hide() end
+  end))
+  f.veil:Hide()
+  f:SetScript("OnHide", safe(function() self:Layer() end))
+
   self:BuildPlans(f)
   f.change = button(head, "Plans", 84, false, function() self:ShowPlans(not f.plans:IsShown()) end)
   f.change:SetPoint("TOPRIGHT", -18, -20)
@@ -1359,6 +1373,7 @@ function UI:Show()
     if geterrorhandler then pcall(geterrorhandler(), err) end
     return say("the plan window doesn't open in this version of the game. The text for Discord on the website still works.")
   end
+  self:Layer()
   self:RaidChanged()
   self:Refresh()
   self:ShowPlans(not self.plan)
@@ -1400,6 +1415,20 @@ function UI:CardLines(plan, names, name)
   return lines, seat, spot, own, moves
 end
 
+-- A card over the leader's window: wholly in front of it, with the window dark
+-- behind it. In one layer the game would mix the parts of both. Alone, a card
+-- stays in the layer of the game's own questions, such as a ready check.
+function UI:Layer()
+  local main, open = self.main, false
+  for _, c in ipairs({ self.card or false, self.checkCard or false }) do
+    if c and c:IsShown() then
+      open = true
+      c:SetFrameStrata(main and main:IsShown() and "FULLSCREEN" or "DIALOG")
+    end
+  end
+  if main then main.veil:SetShown(open) end
+end
+
 -- check: a card of its own for "/wowcoach plancheck", never the raider's real one.
 function UI:ShowCard(plan, names, name, id, check, draft)
   local key = check and "checkCard" or "card"
@@ -1427,6 +1456,7 @@ function UI:ShowCard(plan, names, name, id, check, draft)
     end)
     c.ok:SetPoint("BOTTOMRIGHT", -18, 16)
     finish(c)
+    c:SetScript("OnHide", safe(function() self:Layer() end))
     self[key] = c
   end
   c.planId, c.draft = id or false, draft or false
@@ -1455,6 +1485,8 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   until height <= CARD or count < own
   c:SetHeight(height)
   c:Show()
+  if self.main and self.main.people then self.main.people:Hide() end
+  self:Layer()
   return lines
 end
 

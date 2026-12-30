@@ -17,6 +17,7 @@ local function fakeFrame()
     if k == "IsShown" then return function(self) return self.shown end end
     if k == "Show" then return function(self) self.shown = true end end
     if k == "Hide" then return function(self) self.shown = false end end
+    if k == "SetShown" then return function(self, on) self.shown = on and true or false end end
     if k == "SetText" then return function(self, v) self.text_ = v end end
     if k == "GetStringWidth" then return function(self) return #self.text_ * 7 end end
     if k == "GetText" then return function(self) return self.text_ end end
@@ -1400,6 +1401,23 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   -- With places to go to, every number on the map is one of them.
   main.map:Draw(plan, plan.spots[3], nil, { { number = 1, x = 0, y = 8 }, { number = 2, x = 1, y = 8 } })
   assert(counts() == "1 |2 ", counts())
+  -- Your own card opens wholly in front of the window, which goes dark; a click
+  -- beside the card closes it.
+  local layers = {}
+  main.own.scripts.OnClick()
+  local card = ns.PlanUI.card
+  card.SetFrameStrata = function(_, name) layers[#layers + 1] = name end
+  card.shown = false
+  main.own.scripts.OnClick()
+  assert(card.shown and main.veil.shown and layers[#layers] == "FULLSCREEN", tostring(layers[#layers]))
+  main.veil.scripts.OnClick()
+  assert(not card.shown)
+  card.scripts.OnHide()
+  assert(not main.veil.shown, "bright again")
+  main.shown = false
+  ns.PlanUI:ShowDraft()
+  assert(card.shown and layers[#layers] == "DIALOG", "alone it stays below the game's own questions")
+  card.shown, main.shown = false, true
   dot.scripts.OnClick(dot, "LeftButton")
   assert(not main.shown, "a second click closes it")
   assert(not world.logging)
