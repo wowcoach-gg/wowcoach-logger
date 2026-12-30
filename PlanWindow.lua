@@ -150,7 +150,7 @@ function UI:ReadRaid()
   local function nameOf(unit, listed)
     if UnitIsUnit and UnitIsUnit(unit, "player") then return me() end
     local name, second = UnitName(unit)
-    if secret(name) or secret(listed) then hidden = true return end
+    if secret(name) or secret(second) or secret(listed) then hidden = true return end
     if not name or name == "" or name == (UNKNOWNOBJECT or "Unknown") then return fullName(listed) end
     return fullName(name, second)
   end
@@ -158,7 +158,8 @@ function UI:ReadRaid()
     -- All forty places: the list can have gaps after somebody left.
     for i = 1, MAX_RAID_MEMBERS or 40 do
       local name, rank, _, _, _, class, _, online = GetRaidRosterInfo(i)
-      if name then add(nameOf("raid" .. i, name), class, roleOf("raid" .. i), rank, online and true or false) end
+      if secret(name) then hidden = true
+      elseif name then add(nameOf("raid" .. i, name), class, roleOf("raid" .. i), rank, online and true or false) end
     end
   else
     add(me(), select(2, UnitClass("player")), roleOf("player"), mayLead() and 2 or 0)
@@ -213,12 +214,29 @@ end
 -- Opening and changing ---------------------------------------------------------
 
 -- The names of one plan for another of the same boss. An open job is called by
--- its row, so it keeps its person only where it is the same job.
+-- its row, so its person goes to the same job, wherever that is now.
 function UI.Carry(from, to, names)
-  local out = {}
-  for seat, name in pairs(names or {}) do
-    local old, new = Plan.JobsOf(from, seat)[1], Plan.JobsOf(to, seat)[1]
-    if not Plan.IsOpen(seat) or old and new and old.label == new.label and old.moment.title == new.moment.title then out[seat] = name end
+  local out, jobs = {}, {}
+  local function what(plan, seat)
+    local all = {}
+    for i, job in ipairs(Plan.JobsOf(plan, seat)) do
+      all[i] = table.concat({ job.moment.title, job.moment.when, job.label, job.hint, job.roles or "", job.at and job.at.x .. ":" .. job.at.y or "" }, "\n")
+    end
+    return table.concat(all, "\n\n")
+  end
+  for _, seat in ipairs(Plan.Seats(to)) do
+    if Plan.IsOpen(seat) then
+      local key = what(to, seat)
+      jobs[key] = jobs[key] or {}
+      table.insert(jobs[key], seat)
+    end
+  end
+  for seat, name in pairs(names or {}) do if not Plan.IsOpen(seat) then out[seat] = name end end
+  for _, seat in ipairs(Plan.Seats(from)) do
+    if Plan.IsOpen(seat) and names and names[seat] then
+      local free = jobs[what(from, seat)]
+      if free and free[1] then out[table.remove(free, 1)] = names[seat] end
+    end
   end
   return out
 end
@@ -234,7 +252,7 @@ function UI:Open(text)
     elseif saved.base == plan.text then
       local own = Plan.Read(saved.text)
       if own then plan = own end
-    elseif type(saved.base) == "string" and saved.base ~= saved.text then before = saved.text end
+    else before = saved.text end
   end
   self.history = {}
   self:ReadRaid()
@@ -242,7 +260,7 @@ function UI:Open(text)
   if own then
     local key = tostring(plan.encounter)
     local last = db().last[key]
-    self.history[1] = { text = before, names = self.plan and self.plan.text == before and self.names or nil, last = last, base = saved.base, other = true }
+    self.history[1] = { text = before, names = self.plan and self.plan.text == before and self.names or nil, last = last, base = type(saved.base) == "string" and saved.base or before, other = true }
     db().last[key] = UI.Carry(own, plan, last)
   end
   self.names = Plan.Fill(plan, self.raid, nil, db().last[tostring(plan.encounter)])
@@ -293,7 +311,8 @@ function UI:RaidChanged()
     self.names = Plan.Fill(self.plan, self.raid, before, db().last[tostring(self.plan.encounter)])
     self:Refresh()
     local changes = Plan.Changes(self.plan, before, self.names, function(name) return self:Say(name) end)
-    if #changes > 0 then self:Status(table.concat(changes, " ", 1, math.min(3, #changes)) .. (#changes > 3 and " And " .. (#changes - 3) .. " more." or "")) end
+    if #changes == 0 and self.counted and not self:Behind() then self:ShowHave()
+    elseif #changes > 0 then self:Status(table.concat(changes, " ", 1, math.min(3, #changes)) .. (#changes > 3 and " And " .. (#changes - 3) .. " more." or "")) end
   end
 end
 
@@ -360,8 +379,8 @@ function UI:Queue(lines, send, done, valid, hold, repair)
   end
   function step()
     if self.job ~= job then return end  -- a newer plan took its place
-    if valid and not valid() then return finish("changed") end
     if i > #lines then return finish("all") end
+    if valid and not valid() then return finish("changed") end
     if inFight() then return pause() end
     local ok, answer = pcall(send, lines[i])
     if ok and answer == "wait" then return pause() end
@@ -469,6 +488,12 @@ function UI:Send()
     if how == "all" then out.parts = parts end
     local beaten = self.mine and not Plan.Replaces(out.from, self.mine.from)
     if how == "all" and not beaten then self.mine = out; self:KeepSent(out) end
+    -- Somebody missed a piece while the rest was still waiting for a fight.
+    if self.mine == out and next(out.missed or {}) then
+      local list = {}
+      for piece in pairs(out.missed) do list[#list + 1] = piece end
+      self:Repeat(table.concat(list, "."))
+    end
     self:Refresh()
     -- Somebody else's plan came in meanwhile and is the one that counts.
     if self.mine and self.mine.id and not self.mine.told then
@@ -580,6 +605,7 @@ function UI:Post()
     if locked() then return "wait" end
     if chat(line, channel()) == false then return false end
   end, function(how)
+    if how == "all" then self:Remember() end   -- next week the same people again
     self:Status(how == "all" and "Posted in " .. channel():lower() .. " chat." or how == "fight" and "A fight started, so the rest was not posted."
       or how == "changed" and "Posting stopped, because the plan, the group or your rank changed. Raid chat may name old jobs."
       or "The game refused the rest of the lines.")
@@ -609,6 +635,7 @@ function UI:ShowHave()
     text = text .. " No answer yet from " .. table.concat(missing, ", ", 1, math.min(4, #missing)) .. (#missing > 4 and " and " .. (#missing - 4) .. " more" or "") .. "."
   end
   self:Status(text)
+  self.counted = true   -- these words follow everybody who comes and goes
 end
 
 -- Tells the leader "it is on my screen" (G) or "I pressed Got it" (R). During a
@@ -690,6 +717,20 @@ function UI:OnMessage(prefix, message, where, sender)
     return
   end
   local lost, pieces = message:match("^N:(%w+):([%d%.]+)$")
+  if lost and self.out and self.out.from.id == lost and self:RankOf(sender) then
+    self.out.missed = self.out.missed or {}
+    for piece in pieces:gmatch("%d+") do
+      piece = tonumber(piece)
+      if piece >= 1 and piece <= Plan.MAX_PARTS then self.out.missed[piece] = true end
+    end
+    return
+  end
+  -- Whoever sent our plan reloaded and doesn't know any more who has it.
+  if message == "Q" and self.mine and self.mine.told and self.mine.from.by == sender and GetTime() - (self.mine.toldAgain or -60) >= 60 then
+    local mine, party = self.mine, self.party
+    mine.toldAgain = GetTime()
+    after(math.random() * 5, function() if self.mine == mine then answer(mine.read and "R" or "G", mine.id, nil, party) end end)
+  end
   if lost or message == "Q" then
     if self:RankOf(sender) and self.mine and (not lost or self.mine.from.id == lost) then
       -- Whoever asks has no card right now.
@@ -766,7 +807,8 @@ end
 function UI:ShowMine()
   local mine = self.mine
   local whole = stamp(mine.plan, mine.names)
-  local own = mine.plan.text .. table.concat(self:CardLines(mine.plan, mine.names, me()), "\n")
+  -- The seat too: the same words can mean another place.
+  local own = mine.plan.text .. tostring((Plan.SeatOf(mine.names, me()))) .. "\n" .. table.concat(self:CardLines(mine.plan, mine.names, me()), "\n")
   self.arriving = not (self.card and self.card:IsShown() and not self.card.unasked)
   local quiet = own == self.readOwn and whole ~= self.readWhole and not (self.card and self.card:IsShown())
   local shown = quiet or self:ShowOwn(mine.plan, mine.names, mine.id)
@@ -1221,14 +1263,40 @@ local function map(parent, width, height, top, bottom, near)
       i = joined and 1 or i + 1
     end
     -- "Go to 1 on the map": then every number is a place, no group shows how
-    -- many it is. Places too close to tell apart are one marker with all numbers.
+    -- many it is. Where two numbers would cover each other, a dot marks the real
+    -- place, and its number stands beside it with a line. Places that are the
+    -- same to the eye are one marker with all numbers.
     local numbers = {}
     for i = #all, 1, -1 do if all[i].number then table.insert(numbers, 1, table.remove(all, i)) end end
     for i = 1, #numbers do
       local s = numbers[i]
       local with
-      for _, other in ipairs(all) do if other.number and apart(s, other) < CLOSE then with = other break end end
-      if with then with.count = with.count .. ", " .. s.count else all[#all + 1] = s end
+      for _, other in ipairs(all) do if (other.number or other.point) and apart(s, other) < 7 then with = other.whose or other break end end
+      if with then with.count = with.count .. ", " .. s.count
+      else
+        local x, y = at(s)
+        local function free(px, py)
+          for _, other in ipairs(all) do
+            if other.number or other.point then
+              local ox, oy = at(other)
+              ox, oy = ox + (other.dx or 0), oy + (other.dy or 0)
+              if (ox - px) ^ 2 + (oy - py) ^ 2 < (other.point and 15 or 23) ^ 2 then return false end
+            end
+          end
+          return true
+        end
+        if not free(x, y) then
+          for try = 0, 23 do
+            local angle, far = (try % 12) * math.pi / 6, try < 12 and 24 or 36
+            local dx, dy = math.cos(angle) * far, math.sin(angle) * far
+            if not s.dx and x + dx > 12 and x + dx < width - 12 and y + dy < -top - 12 and y + dy > -height + (near and 36 or 12) and free(x + dx, y + dy) then s.dx, s.dy = dx, dy end
+          end
+          if s.dx then
+            all[#all + 1] = { label = "", x = s.x, y = s.y, point = true, whose = s }
+          end
+        end
+        all[#all + 1] = s
+      end
     end
     if #numbers > 0 then for _, group in ipairs(groups) do group.count = nil end end
 
@@ -1273,6 +1341,12 @@ local function map(parent, width, height, top, bottom, near)
     if over.CreateLine then
       for _, mark in ipairs(plan.marks) do if mark.moment == row then draw(mark, at, scale) end end
       if self.draft then draw(self.draft, at, scale) end
+      for _, s in ipairs(all) do
+        if s.dx then
+          local x, y = at(s)
+          stroke(x, y, x + s.dx, y + s.dy, ORANGE, 2)
+        end
+      end
     end
     for list, count in pairs(used) do
       for i = count + 1, #self[list] do self[list][i]:Hide() end
@@ -1281,11 +1355,11 @@ local function map(parent, width, height, top, bottom, near)
     local names = {}
     for i, s in ipairs(all) do
       local d = pin(i)
-      local size = s.boss and (near and 26 or 34) or s.ghost and 12 or s.own and 16 or near and 22 or 26
-      local color = s.friend and { 0.3, 0.8, 0.45 } or (s.here or s.own and not s.other or s.number or s.moved) and ORANGE or s.color or { 0.72, 0.75, 0.8 }
+      local size = s.point and 8 or s.boss and (near and 26 or 34) or s.ghost and 12 or s.own and 16 or near and 22 or 26
+      local color = s.friend and { 0.3, 0.8, 0.45 } or (s.here or s.own and not s.other or s.number or s.point or s.moved) and ORANGE or s.color or { 0.72, 0.75, 0.8 }
       local skull = s.boss and not s.friend
       -- Where markers touch, a place to go to is on top, then your own group.
-      local layer = s.number and 5 or s.here and 3 or 0
+      local layer = (s.number or s.point) and 5 or s.here and 3 or 0
       d.dark:SetDrawLayer("ARTWORK", layer)
       d.dot:SetDrawLayer("ARTWORK", layer + 1)
       d.core:SetDrawLayer("ARTWORK", layer + 2)
@@ -1300,9 +1374,10 @@ local function map(parent, width, height, top, bottom, near)
       d.core:SetTexture(DISC)
       d.core:SetSize(size - 6, size - 6)
       d.core:SetVertexColor(INK[1], INK[2], INK[3])
-      d.core:SetShown(not skull and not s.ghost and not s.own and not s.here)
+      d.core:SetShown(not skull and not s.ghost and not s.point and not s.own and not s.here)
       d.dot:ClearAllPoints()
       local x, y = at(s)
+      x, y = x + (s.dx or 0), y + (s.dy or 0)
       d.dot:SetPoint("CENTER", over, "TOPLEFT", x, y)
       d.count:SetText(s.count and tostring(s.count) or "")
       -- A name goes where it covers no marker and no other name, away from the
@@ -1687,6 +1762,7 @@ function UI:Held()
 end
 
 function UI:Status(text)
+  self.counted = false
   if inFight() then
     self.later = text
     return text
@@ -2052,7 +2128,10 @@ function UI:ShowCard(plan, names, name, id, check, draft)
     c.jobs:SetSpacing(5)
     c.ok = button(c, "Got it", 120, true, function()
       c:Hide()
-      if c.planId then answer("R", c.planId) end
+      if c.planId then
+        if self.mine and self.mine.id == c.planId then self.mine.read = true end
+        answer("R", c.planId)
+      end
     end)
     c.ok:SetPoint("BOTTOMRIGHT", -18, 16)
     if not check then
@@ -2100,6 +2179,7 @@ function UI:ShowCard(plan, names, name, id, check, draft)
   c:SetHeight(above + shown + 72)
   -- For Pad.lua: a card nobody opened leaves the controller's buttons alone.
   c.unasked = self.arriving or nil
+  if self.press then self:Cancel() end   -- nothing goes on being drawn behind it
   c:Show()
   if ns.Pad then ns.Pad:Wake() end
   if self.main and self.main.people then self.main.people:Hide() end
@@ -2117,7 +2197,7 @@ end
 -- jobs on a small map. It shows what was sent before the pull and never says when
 -- something happens: a wrong call in a fight is worse than none.
 function UI:ShowPull(encounter)
-  local mine = self.mine and not self.mine.over and self.mine or self.leading and mayLead() and self.plan and { plan = self.plan, names = self.names }
+  local mine = self.mine and not self.mine.over and self.mine
   if not db().pull or not mine or secret(encounter) or mine.plan.encounter ~= tonumber(encounter) then return end
   local p = self.pull
   if not p then
@@ -2239,7 +2319,7 @@ function UI:Command(command)
   elseif command == "plancheck" then
     self:SelfCheck()
   elseif command == "myjob" then
-    if not self.mine then say("nobody has sent a plan yet.")
+    if not self.mine or self.mine.over then say("nobody has sent a plan yet.")
     elseif inFight() then say("your card opens after the fight.")
     else self:ShowOwn(self.mine.plan, self.mine.names, self.mine.id) end
   else
@@ -2279,6 +2359,7 @@ ns.PlanKit = { window = window, finish = finish, box = box, edges = edges, words
 -- Without PlanEditor.lua the plan can still be shown and sent.
 function UI:Edit() end
 function UI:Commit() end
+function UI:Cancel() end
 function UI:Picked() end
 
 local events = CreateFrame("Frame")
@@ -2312,7 +2393,8 @@ local HANDLERS = {
   end,
   ENCOUNTER_END = function() UI.encounter = false; UI:FightEnded() end,
   -- After a reload or a loading screen the game says whether a boss is active.
-  PLAYER_ENTERING_WORLD = function(_, reloaded)
+  PLAYER_ENTERING_WORLD = function(login, reloaded)
+    if login then db().sent = nil end
     UI.encounter = encounterNow()
     UI.grouped = IsInGroup and IsInGroup() or false
     -- After a reload it is still the same group; after a login maybe not.

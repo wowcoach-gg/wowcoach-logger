@@ -372,18 +372,26 @@ function Plan.Fill(plan, raid, now, last)
     end
   end
   -- Still empty: somebody we just seated may be the only one who can do it,
-  -- while another person can do theirs. Nobody the leader chose moves.
-  for _, empty in ipairs(order) do
-    for _, seat in ipairs(out[empty] and {} or order) do
-      local name = not kept[seat] and out[seat]
-      if name and Plan.Fits(plan, empty, here[name].role) and Plan.Can(plan, empty, here[name].class) then
-        out[seat] = nil
-        for _, person in ipairs(raid) do take(seat, person.name) end
-        if out[seat] then out[empty] = name break end
-        out[seat] = name
+  -- while others can take over from each other. Nobody the leader chose moves.
+  local seatOf = {}
+  for seat, name in pairs(out) do seatOf[name] = seat end
+  local function find(seat, seen)
+    for _, moving in ipairs({ false, true }) do
+      for _, person in ipairs(raid) do
+        local name = person.name
+        local from = seatOf[name]
+        if not seen[name] and not person.offline and (from ~= nil) == moving and not (from and kept[from])
+          and Plan.Fits(plan, seat, person.role) and Plan.Can(plan, seat, person.class) then
+          seen[name] = true
+          if not from or find(from, seen) then
+            out[seat], seatOf[name] = name, seat
+            return true
+          end
+        end
       end
     end
   end
+  for _, seat in ipairs(order) do if not out[seat] then find(seat, {}) end end
   return out
 end
 
@@ -417,7 +425,7 @@ function Plan.Put(plan, raid, names, seat, name)
     picked.role = role
   end
   out[seat] = name
-  if old then out[old] = other and Plan.Fits(plan, old, other.role) and Plan.Can(plan, old, other.class) and was or nil end
+  if old then out[old] = other and not other.offline and Plan.Fits(plan, old, other.role) and Plan.Can(plan, old, other.class) and was or nil end
   return Plan.Fill(plan, raid, out)
 end
 
@@ -482,8 +490,9 @@ local function yards(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) e
 
 -- How far from the boss, for everybody who reads it without the map.
 function Plan.Away(plan, p)
-  local boss = plan.enemies[1] and plan.enemies[1].label or ""
-  return "about " .. math.floor(yards(p, { x = 0, y = 0 }) + 0.5) .. " yards from " .. (boss ~= "" and boss or "the boss")
+  local enemy = plan.enemies[1]
+  local boss = enemy and enemy.label or ""
+  return "about " .. math.floor(yards(p, enemy or { x = 0, y = 0 }) + 0.5) .. " yards from " .. (boss ~= "" and boss or "the boss")
 end
 
 -- The moments at which one person leaves their usual place. The same place has
@@ -496,10 +505,12 @@ function Plan.Moves(plan, seat, role, known)
     if from and yards(to, from) < 1 then return end
     local n
     for _, other in ipairs(out) do
-      if yards(other, to) < 2 then n = n or other.number end
+      -- Only the place the map shows counts, or many small steps end up far away.
+      if other.first and yards(other, to) < 2 then n = n or other.number end
     end
-    if not n then last = last + 1; n = last end
-    out[#out + 1] = { moment = moment, x = to.x, y = to.y, number = n, from = from, spot = spot }
+    local first = not n or nil
+    if first then last = last + 1; n = last end
+    out[#out + 1] = { first = first, moment = moment, x = to.x, y = to.y, number = n, from = from, spot = spot }
   end
   for _, moment in ipairs(plan.moments) do
     local to = Plan.PlaceAt(plan, seat, role, known, moment)
@@ -527,7 +538,7 @@ function Plan.ChatLines(plan, names, show)
   show = show or function(name) return name end
   local out = { (cut("WowCoach plan: " .. plan.boss, Plan.CHAT_SIZE)) }
   for _, moment in ipairs(plan.moments) do
-    local head = cut(moment.title, 60) .. ": "
+    local head = cut(moment.title, 60) .. (moment.when ~= "" and " (" .. cut(moment.when, 20) .. ")" or "") .. ": "
     local line, empty = head, true
     local function add(part)
       while part ~= "" do
@@ -548,7 +559,9 @@ function Plan.ChatLines(plan, names, show)
     end
     for _, job in ipairs(plan.jobs) do
       if job.moment == moment then
-        local hint = job.hint .. (job.at and (job.hint ~= "" and ", " or "") .. Plan.Away(plan, job.at) or "")
+        -- One person stands in one place, also with two jobs.
+        local at = job.at and Plan.PlaceAt(plan, job.seat, nil, false, moment)
+        local hint = job.hint .. (at and (job.hint ~= "" and ", " or "") .. Plan.Away(plan, at) or "")
         local who = names[job.seat] and show(names[job.seat]) or Plan.IsOpen(job.seat) and "nobody yet" or Plan.SeatName(job.seat)
         add(job.label .. " = " .. who .. (hint ~= "" and " (" .. hint .. ")" or ""))
       end
@@ -645,7 +658,8 @@ end
 -- Only this one job goes to another seat ("T1", or "-" for an open job). The
 -- same person's other jobs stay together where they are.
 function Edit.SetSeat(doc, row, seat)
-  local cells, old, first = doc.jobs[row], root(doc, row), nil
+  local cells, old, first, open = doc.jobs[row], root(doc, row), nil, {}
+  for i in ipairs(doc.jobs) do if root(doc, i) == i then open[i] = i end end
   for i, other in ipairs(doc.jobs) do
     if i ~= row and root(doc, i) == old then first = first or i end
   end
@@ -653,12 +667,18 @@ function Edit.SetSeat(doc, row, seat)
   for i in ipairs(doc.jobs) do if i ~= row and root(doc, i) == old then mates[#mates + 1] = i end end
   for _, i in ipairs(mates) do link(doc.jobs[i], i ~= first and first or nil) end
   if first and old == row then
-    doc.kept = {}
-    for i in ipairs(doc.jobs) do doc.kept[i] = i end
+    doc.kept = open
     doc.kept[row] = first   -- the person stays with the others
   end
   link(cells)
   put(cells, 2, seat)
+  -- One person stands in one place at a time: the one they already have.
+  for i, other in ipairs(doc.jobs) do
+    if i ~= row and seat ~= "-" and other[2] == seat and other[1] == cells[1] and (other[10] or "") ~= "" and (cells[10] or "") ~= "" then
+      put(cells, 10, other[10])
+      break
+    end
+  end
   -- The leader's word counts: a role that couldn't take the job now can.
   local role = seat:match("^[THMR]")
   if role and (cells[6] or "") ~= "" and not cells[6]:find(role, 1, true) then put(cells, 6, cells[6] .. role) end
@@ -736,7 +756,15 @@ function Edit.MoveGroup(doc, row, moment, x, y)
 end
 
 -- One person's own place at the moment of their job.
-function Edit.MovePerson(doc, job, x, y) put(doc.jobs[job], 10, yard(x) .. ":" .. yard(y)) end
+function Edit.MovePerson(doc, job, x, y)
+  local cells = doc.jobs[job]
+  local where, seat, first = yard(x) .. ":" .. yard(y), cells[2], root(doc, job)
+  put(cells, 10, where)
+  -- Their other jobs then are done in the same place.
+  for i, other in ipairs(doc.jobs) do
+    if other[1] == cells[1] and (other[10] or "") ~= "" and (seat ~= "-" and other[2] == seat or root(doc, i) == first) then put(other, 10, where) end
+  end
+end
 
 function Edit.AddGroup(doc) doc.spots[#doc.spots + 1] = { "New group", "0", "14", "" } end
 
@@ -830,9 +858,9 @@ end
 
 -- Does a plan that just came in replace the one we have? Everybody ends with
 -- the same one, whatever arrived first, because this is one fixed order: the
--- later plan counts; in the same second the raid leader's; then one of the two
--- assistants', always the same.
--- new, old: { id, rank, by = who sent it }
+-- later plan counts, and in the same second one of the two, always the same. Not
+-- the raid leader's: a rank can change while the pieces are on their way.
+-- new, old: { id, by = who sent it }
 function Plan.Replaces(new, old)
   if new.id == old.id and new.by == old.by then return false end  -- the same plan again
   local function parts(id) return tostring(id or ""):match("(%d%d%d%d%d%d%d%d%d%d)(%x%x%x%x%x%x%x%x)$") end
@@ -840,7 +868,6 @@ function Plan.Replaces(new, old)
   local was, from = parts(old.id)
   if not at or not was then return true end
   if at ~= was then return at > was end
-  if new.rank ~= old.rank then return (new.rank or 0) > (old.rank or 0) end
   if by ~= from then return by < from end
   return tostring(new.by) < tostring(old.by)
 end

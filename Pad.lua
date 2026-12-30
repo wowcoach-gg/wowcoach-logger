@@ -364,7 +364,15 @@ function Pad:Up(button)
   self.eaten[button] = nil
   pass(false)
   self:CheckMap((self:Root()))
-  if button == "PAD1" and self.map and UI.press then UI:Release() end
+  if button == "PAD1" and self.map and UI.press then
+    if trigger() then self:Drop() else UI:Release() end
+  end
+end
+
+-- A trigger gives the sticks back to the game: what was half drawn goes.
+function Pad:Drop()
+  UI:Cancel()
+  UI:Refresh()
 end
 
 function Pad:Tick(dt)
@@ -394,6 +402,7 @@ function Pad:Tick(dt)
       self:Press(self.held)
     end
   end
+  if self.map and UI.press and trigger() then self:Drop() end
   if self.map then
     local x, y, long = 0, 0, 0
     for _, at in pairs(self.sticks) do

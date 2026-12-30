@@ -117,6 +117,9 @@ function UI:Picked(seat, name)
     end
     local plan = from and Plan.Read(was.text)
     if not plan or #Plan.JobsOf(plan, from) == 0 then return end
+    -- Only with the role they have now: Put would give them another one.
+    local person = self:Person(name)
+    if not person or not Plan.Fits(plan, from, person.role) then return end
     local names, cannot = Plan.Put(plan, self.raid, was.names or {}, from, name)
     if cannot then return end
     was.names, was.last, seat = names, moved(names), from
@@ -324,8 +327,14 @@ function UI:BuildEditor()
   local function addMoment()
     if #self.plan.moments >= Plan.MAX_MOMENTS then return self:Status("A plan holds " .. Plan.MAX_MOMENTS .. " moments.") end
     local at = row()
+    local view = self.view
     self.view = at + 2
-    self:Change(function(doc) Edit.AddMoment(doc, at) end)
+    if not self:Change(function(doc) Edit.AddMoment(doc, at) end) then
+      local why = self.main.status:GetText()
+      self.view = view
+      self:Refresh()
+      self:Status(why)
+    end
   end
   x = 18
   for _, one in ipairs({
