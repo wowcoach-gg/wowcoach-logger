@@ -32,6 +32,8 @@ WCL.DEFAULTS = {
   longLogReminder = true, -- say so when a log runs an hour outside the chosen places
   indicator = true,
   indicatorLocked = false,
+  minimap = true,         -- the button at the minimap
+  minimapAngle = 200,     -- where on its edge: 0 is right, 90 is up
   welcomed = false,
   hintsShown = 0,         -- the upload hint shows on the first few runs only
 }
@@ -97,6 +99,7 @@ local function copyDefaults(saved)
   end
   if not (isNumber(db.hintsShown) and db.hintsShown >= 0) then db.hintsShown = 0 end
   if not validPoint(db.indicatorPoint) then db.indicatorPoint = nil end
+  if not (isNumber(db.minimapAngle) and db.minimapAngle >= 0 and db.minimapAngle <= 360) then db.minimapAngle = WCL.DEFAULTS.minimapAngle end
   db.state = nil   -- per-visit state lives per character now (WowCoachLoggerCharDB)
   return db
 end
@@ -887,8 +890,25 @@ function WCL:Slash(input)
   end
 end
 
+-- One click, at the minimap or in the game's addon menu beside it: the raid
+-- plan or your own job. A right-click opens the options.
+function WCL:Click(button)
+  if button ~= "RightButton" and ns.PlanUI then ns.PlanUI:Click() else self:OpenOptions() end
+end
+
+function WCL:ClickTip(frame, more)
+  if not GameTooltip then return end
+  GameTooltip:SetOwner(frame, "ANCHOR_LEFT")
+  GameTooltip:AddLine("WowCoach")
+  if ns.PlanUI then GameTooltip:AddLine("Click: " .. ns.PlanUI:ClickText(), 1, 1, 1, true) end
+  GameTooltip:AddLine("Right-click: options" .. (more and ". " .. more or ""), 0.7, 0.7, 0.7, true)
+  GameTooltip:Show()
+end
+
 -- Menu entry in the game's addon compartment (no library needed).
-WowCoachLogger_OnCompartmentClick = safe(function() WCL:OpenOptions() end)
+WowCoachLogger_OnCompartmentClick = safe(function(_, button) WCL:Click(button) end)
+WowCoachLogger_OnCompartmentEnter = safe(function(_, frame) WCL:ClickTip(frame) end)
+WowCoachLogger_OnCompartmentLeave = safe(function() if GameTooltip then GameTooltip:Hide() end end)
 
 -- Key binding (Bindings.xml): start or stop recording.
 BINDING_HEADER_WOWCOACHLOGGER = "WowCoach Logger"
@@ -918,6 +938,10 @@ function WCL:OnLoaded()
   self:OnChange(function() if self.RefreshOptions then self:RefreshOptions() end end)
   local ok, err = pcall(self.CreateIndicator, self)
   if not ok then sayAlways("could not create the recording badge: " .. tostring(err)) end
+  if ns.BuildMinimap then
+    ok, err = pcall(ns.BuildMinimap, self)
+    if not ok then sayAlways("could not create the minimap button: " .. tostring(err)) end
+  end
   if ns.BuildOptions then
     ok, err = pcall(ns.BuildOptions, self)
     if not ok then sayAlways("could not build the options page: " .. tostring(err)) end

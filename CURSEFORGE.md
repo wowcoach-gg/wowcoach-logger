@@ -16,7 +16,7 @@
 
 ## Options
 
-Type **/wowcoach**, or find **WowCoach Logger** in the game's AddOns settings (and in the AddOns menu on clients that have one).
+Click the **WowCoach button at the minimap** for the raid plan or your own job, and right-click it for the options. You can drag it along the edge or switch it off. Or type **/wowcoach**, or find **WowCoach Logger** in the game's AddOns settings.
 
 - `/wowcoach status`: what it's doing and how it's set up.
 - `/wowcoach start` and `/wowcoach stop`: record or stop right now.

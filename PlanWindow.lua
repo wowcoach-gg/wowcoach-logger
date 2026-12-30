@@ -1081,11 +1081,27 @@ function UI:Command(command)
   return true
 end
 
+-- One click on the WowCoach button. Who leads gets the plan, a raider whose
+-- leader sent one gets their own job, and a second click closes it again.
+function UI:Click()
+  local open = false
+  for _, f in ipairs({ self.main or false, self.card or false }) do
+    if f and f:IsShown() then f:Hide(); open = true end
+  end
+  if not open then self:Command(self:ClickText() == "your job" and "myjob" or "plan") end
+end
+
+function UI:ClickText() return self.mine and not self.mine.over and not mayLead() and "your job" or "raid plan" end
+
 local events = CreateFrame("Frame")
 UI.eventFrame = events
 local HANDLERS = {
   CHAT_MSG_ADDON = function(...) UI:OnMessage(...) end,
-  GROUP_ROSTER_UPDATE = function() UI:RaidChanged() end,
+  GROUP_ROSTER_UPDATE = function()
+    -- Out of the group: a click no longer shows the job you had there.
+    if UI.mine and IsInGroup and not IsInGroup() then UI.mine.over = true end
+    UI:RaidChanged()
+  end,
   PLAYER_REGEN_DISABLED = function() UI:FightStarted() end,
   ENCOUNTER_START = function() UI.encounter = true; UI:FightStarted() end,
   ENCOUNTER_END = function() UI.encounter = false; UI:FightEnded() end,

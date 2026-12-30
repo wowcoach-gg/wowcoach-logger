@@ -7,6 +7,7 @@
 - Somebody leaves: one seat changes, the window says who takes what, and only the people whose job changed see their card again.
 - If the leader and an assistant both send a plan, everybody ends up with the same one, and the window says whose.
 - For people without the addon, a second button posts the jobs in raid chat.
+- A WowCoach button at the minimap: a click opens the raid plan, or your own job if your leader sent one. A right-click opens the options. Drag it along the edge, or switch it off in the options. The entry in the game's AddOns menu does the same, so a plain click there no longer opens the options.
 - `/wowcoach myjob` shows your job again. Everything closes when a fight starts.
 
 ## 1.0.0

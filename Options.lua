@@ -173,12 +173,13 @@ function ns.BuildOptions(WCL)
   })
 
   -- Messages ---------------------------------------------------------------------
-  heading("Messages and badge")
+  heading("Messages, badge and minimap")
   checkbox("Chat messages when recording starts and stops", "chat", function() WCL:Notify() end)
   checkbox("A one-line recap when a run ends (time, boss kills, your deaths), even with chat messages off", "recap", function() WCL:Notify() end)
   checkbox("Tell me when a log has run over an hour outside the places I chose", "longLogReminder", function() WCL:Notify() end)
   checkbox("Show the recording badge on screen", "indicator", function() WCL:Notify() end)
   checkbox("Lock the badge (clicks pass through it)", "indicatorLocked", function() WCL:Notify() end)
+  checkbox("Show the WowCoach button at the minimap", "minimap", function() WCL:Notify() end)
 
   local reset = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   reset:SetSize(170, 22)

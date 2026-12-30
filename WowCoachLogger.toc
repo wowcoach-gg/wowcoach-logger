@@ -6,8 +6,10 @@
 ## Category: Combat
 ## SavedVariables: WowCoachLoggerDB, WowCoachPlanDB
 ## SavedVariablesPerCharacter: WowCoachLoggerCharDB
-## IconTexture: Interface\Icons\INV_Misc_Note_01
+## IconTexture: Interface\AddOns\WowCoachLogger\icon
 ## AddonCompartmentFunc: WowCoachLogger_OnCompartmentClick
+## AddonCompartmentFuncOnEnter: WowCoachLogger_OnCompartmentEnter
+## AddonCompartmentFuncOnLeave: WowCoachLogger_OnCompartmentLeave
 ## X-Website: https://forever.wowcoach.gg
 ## X-License: MIT
 
@@ -15,3 +17,4 @@ Core.lua
 Options.lua
 Plan.lua
 PlanWindow.lua
+Minimap.lua

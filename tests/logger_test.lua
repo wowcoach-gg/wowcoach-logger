@@ -18,6 +18,7 @@ local function fakeFrame()
     if k == "SetChecked" then return function(self, v) self.checked = v and true or false end end
     if k == "GetChecked" then return function(self) return self.checked end end
     if k == "GetPoint" then return function() return "TOP", nil, "TOP", 10, -50 end end
+    if k == "SetPoint" then return function(self, ...) self.point = { ... } end end
     if k == "CreateTexture" or k == "CreateFontString" then return function() return fakeFrame() end end
     return function() end
   end })
@@ -81,6 +82,7 @@ local function reset()
   _G.Settings = nil
   _G.InterfaceOptions_AddCategory = function() end
   _G.GameTooltip = nil
+  _G.Minimap = nil
 end
 
 -- Moves the clock one second at a time, firing timers and tickers when due.
@@ -116,14 +118,14 @@ local function load(saved, setup, keepLogging, charSaved)
   _G.WowCoachLoggerDB = saved
   _G.WowCoachLoggerCharDB = charSaved
   local ns = {}
-  for _, file in ipairs({ "Core.lua", "Options.lua" }) do
+  for _, file in ipairs({ "Core.lua", "Options.lua", "Minimap.lua" }) do
     local chunk = assert(loadfile(ADDON_DIR .. file))
     chunk("WowCoachLogger", ns)
   end
   local WCL = ns.WCL
   WCL.fire = function(event, ...) WCL.eventFrame.scripts.OnEvent(WCL.eventFrame, event, ...) end
   WCL.fire("ADDON_LOADED", "WowCoachLogger")
-  return WCL
+  return WCL, ns
 end
 
 local function enter(instanceType, name, id)
@@ -743,6 +745,59 @@ test("welcome counts as shown only once it really showed", function()
   WCL.fire("PLAYER_ENTERING_WORLD"); advance(5)
   assert(WCL.db.welcomed)
   assert(#popups("WOWCOACH_LOGGER_WELCOME") == 1)
+end)
+
+-- A minimap 140 wide around the point 500, 400 of the screen.
+local function withMinimap()
+  _G.Minimap = fakeFrame()
+  Minimap.GetWidth = function() return 140 end
+  Minimap.GetCenter = function() return 500, 400 end
+  Minimap.GetEffectiveScale = function() return 2 end
+  Minimap.HookScript = function(self, name, fn) self.scripts[name] = fn end
+end
+
+test("the minimap button opens the plan on a click and the options on a right-click", function()
+  local WCL, ns = load(nil, withMinimap)
+  local b, plan = WCL.minimapButton, 0
+  assert(b.shown)
+  ns.PlanUI = { Click = function() plan = plan + 1 end, ClickText = function() return "raid plan" end }
+  b.scripts.OnClick(b, "LeftButton"); assert(plan == 1 and #world.chat == 0)
+  b.scripts.OnClick(b, "RightButton"); assert(plan == 1 and chatHas("status | start"))
+  -- The same in the game's own addon menu, also if it doesn't say which button.
+  world.chat = {}
+  WowCoachLogger_OnCompartmentClick("WowCoachLogger", "LeftButton"); assert(plan == 2)
+  WowCoachLogger_OnCompartmentClick("WowCoachLogger"); assert(plan == 3 and #world.chat == 0)
+  WowCoachLogger_OnCompartmentClick("WowCoachLogger", "RightButton"); assert(plan == 3 and chatHas("status | start"))
+  local lines = {}
+  _G.GameTooltip = fakeFrame(); GameTooltip.AddLine = function(_, text) table.insert(lines, text) end
+  b.scripts.OnEnter(b); assert(table.concat(lines, "|") == "WowCoach|Click: raid plan|Right-click: options. Drag to move.", table.concat(lines, "|"))
+  WowCoachLogger_OnCompartmentEnter("WowCoachLogger", b); assert(lines[6] == "Right-click: options", lines[6])
+  WowCoachLogger_OnCompartmentLeave(); assert(not GameTooltip.shown)
+end)
+
+test("the minimap button can be dragged around the edge, stays there and can be hidden", function()
+  local WCL = load(nil, withMinimap)
+  local b = WCL.minimapButton
+  local function at(x, y) return math.abs(b.point[4] - x) < 0.5 and math.abs(b.point[5] - y) < 0.5 end
+  _G.GetCursorPosition = function() return 1000, 1400 end  -- straight above, twice as big as the minimap counts
+  b.scripts.OnDragStart(b); b.scripts.OnUpdate(b); assert(at(0, 76), b.point[4] .. " " .. b.point[5]); assert(WCL.db.minimapAngle == 90)
+  _G.GetCursorPosition = function() return 1000, 100 end
+  b.scripts.OnUpdate(b); assert(at(0, -76)); assert(WCL.db.minimapAngle == 270)
+  b.scripts.OnDragStop(b); assert(not b.scripts.OnUpdate)
+  local saved = WCL.db
+  WCL = load(saved, withMinimap); b = WCL.minimapButton; assert(at(0, -76) and b.shown)
+  Minimap.GetWidth = function() return 200 end
+  Minimap.scripts.OnSizeChanged(); assert(at(0, -106))
+  WCL.db.minimap = false; WCL:Notify(); assert(not b.shown)
+  WCL = load(WCL.db, withMinimap); assert(not WCL.minimapButton.shown)
+  WCL.db.minimap = true; WCL:Notify(); assert(WCL.minimapButton.shown)
+  for _, broken in ipairs({ "left", -1, 361, 0 / 0, 1 / 0 }) do assert(load({ minimapAngle = broken }, withMinimap).db.minimapAngle == 200) end
+end)
+
+test("a game without a minimap still loads, and a click never fails without the plan window", function()
+  local WCL = load()
+  assert(not WCL.minimapButton)
+  WowCoachLogger_OnCompartmentClick("WowCoachLogger", "LeftButton"); assert(chatHas("status | start"))
 end)
 
 local failed = 0
