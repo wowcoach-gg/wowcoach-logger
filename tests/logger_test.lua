@@ -1351,7 +1351,7 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
     local file = line:match("^([%w]+%.lua)%s*$")
     if file then files[#files + 1] = file end
   end
-  assert(table.concat(files, " ") == "Core.lua Options.lua Plan.lua PlanMaps.lua PlanWindow.lua PlanEditor.lua", table.concat(files, " "))
+  assert(table.concat(files, " ") == "Core.lua Options.lua Plan.lua PlanMaps.lua PlanWindow.lua PlanEditor.lua Pad.lua", table.concat(files, " "))
   for i = 3, #files do assert(loadfile(ADDON_DIR .. files[i]))("WowCoach", ns) end
 
   local dot = WCL.minimapDot
@@ -1552,18 +1552,58 @@ test("the whole addon: a click opens the plan window, a pasted plan is read and 
   UI:Queue({ "chat" }, send, function(x) how = x end)
   assert(how == "fight" and not UI.sending, "chat lines never come later by themselves")
   _G.C_Timer = timer
+  -- With the controller interface the options open in a window of our own, never
+  -- in the game's. The plan stays open behind it.
+  world.settingsOpened = false
+  _G.Settings = { OpenToCategory = function() world.settingsOpened = true end }
+  local pad = WCL.UsesGamepadUI
+  WCL.UsesGamepadUI = function() return true end
+  SlashCmdList.WOWCOACH("")
+  local settings = ns.settingsWindow
+  assert(settings and settings.shown and not world.settingsOpened and countChat("Options > AddOns") == 0)
+  settings:Hide(); UI:Show(); main.logging.scripts.OnClick()
+  assert(settings.shown and main.shown and main.veil.shown and #WCL.optionPages == 2 and not world.settingsOpened)
+  main.veil.scripts.OnClick(); assert(not settings.shown)
+  WCL.UsesGamepadUI, _G.Settings = pad, nil
   -- The recording state, live, and the way to the logging settings.
   UI:Show(); assert(main.recording:GetText() == "Not recording")
   WCL:Slash("start"); assert(world.logging and main.recording:GetText() == "Recording")
   WCL:Slash("stop"); assert(main.recording:GetText() == "Not recording")
-  local open, opened, gamepad = WCL.OpenOptions, 0, false
-  local uses = WCL.UsesGamepadUI
-  WCL.OpenOptions = function() opened = opened + 1 end
-  WCL.UsesGamepadUI = function() return gamepad end
-  main.logging.scripts.OnClick(); assert(opened == 1 and not main.shown, "the settings aren't hidden behind the plan")
-  UI:Show(); gamepad = true
-  main.logging.scripts.OnClick(); assert(opened == 2 and main.shown, "with a controller they don't open, so the plan stays")
-  WCL.OpenOptions, WCL.UsesGamepadUI = open, uses
+  -- A controller. What lies straight ahead comes before what is nearer but aside.
+  local Pad = ns.Pad
+  local list = { { f = "aside", at = { 40, 20, 60, 30 } }, { f = "ahead", at = { 120, 0, 140, 10 } }, { f = "above", at = { 0, 50, 20, 60 } } }
+  assert(Pad.Nearest(list, { 0, 0, 20, 10 }, 1, 0).f == "ahead" and Pad.Nearest(list, { 0, 0, 20, 10 }, 0, 1).f == "above")
+  assert(Pad.Nearest(list, { 0, 0, 20, 10 }, -1, 0) == nil and Pad.Nearest(list, { 0, 0, 20, 10 }, 0, -1) == nil)
+  -- Which presses the game keeps: all but the D-pad until that was used, and all
+  -- without a window, in a fight or with a trigger held.
+  UI:Show()
+  local pad, passes, pressed, fighting, trigger = Pad.frame, nil, {}, false, false
+  pad.SetPropagateKeyboardInput = function(_, on) passes = on end
+  local keep = { InCombatLockdown = InCombatLockdown, IsKeyDown = IsKeyDown }
+  _G.InCombatLockdown = function() return fighting end
+  _G.IsKeyDown = function() return trigger end
+  local window, rootOf, press, paint = main, Pad.Root, Pad.Press, Pad.Paint
+  Pad.Root = function() return window end
+  Pad.Press = function(_, button) pressed[#pressed + 1] = button end
+  Pad.Paint = function() end
+  local function ours(button)
+    pad.scripts.OnGamePadButtonDown(pad, button)
+    local got = passes == false
+    pad.scripts.OnGamePadButtonUp(pad, button)
+    return got
+  end
+  Pad.using = false
+  assert(not ours("PAD1") and not ours("PADLSHOULDER") and #pressed == 0)
+  assert(ours("PADDDOWN") and #pressed == 0, "the first press only shows where you are")
+  assert(ours("PAD1") and ours("PAD2") and #pressed == 2 and not ours("PADLTRIGGER") and not ours("PADFORWARD"))
+  trigger = true; assert(not ours("PADDUP")); trigger = false
+  window = nil; assert(not ours("PADDUP")); window = main
+  pad.scripts.OnEvent(pad, "PLAYER_REGEN_DISABLED"); fighting = true
+  assert(not pad.shown and not Pad.using)
+  passes = "left"; assert(not ours("PADDUP") and passes == "left", "never touched in a fight")
+  Pad.Root, Pad.Press, Pad.Paint = rootOf, press, paint
+  _G.InCombatLockdown, _G.IsKeyDown = keep.InCombatLockdown, keep.IsKeyDown
+  main:Hide(); UI:Show()
   dot.scripts.OnClick(dot, "LeftButton")
   assert(not main.shown, "a second click closes it")
   assert(not world.logging)

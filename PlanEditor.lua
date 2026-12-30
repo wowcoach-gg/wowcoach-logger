@@ -218,6 +218,7 @@ function UI:BuildEditor()
   touch:SetAllPoints(f.map)
   touch:SetFrameLevel(level + 8)
   touch:EnableMouse(true)
+  touch.padMap = true
   touch:SetScript("OnMouseDown", safe(function(_, key) self:Press(key) end))
   touch:SetScript("OnMouseUp", safe(function() self:Release() end))
   touch:SetScript("OnUpdate", safe(function() self:Pull() end))
@@ -298,7 +299,7 @@ function UI:BuildEditor()
     r.seat:SetPoint("TOPLEFT", 210, 0)
     r.gone = tool(r, "×", 26, function() self:Change(function(doc) Edit.RemoveJob(doc, r.job) end) end)
     r.gone:SetPoint("TOPRIGHT")
-    m.rows[i] = r
+    m.rows[i], r.padRow = r, true
   end
   m.add = tool(m, "Add a job", 92, function()
     if #self.plan.jobs >= Plan.MAX_JOBS then return self:Status("A plan holds " .. Plan.MAX_JOBS .. " jobs.") end
@@ -356,7 +357,7 @@ function UI:BuildEditor()
     r.gone = tool(r, "×", 26, function() self:Change(function(doc) return Edit.RemoveGroup(doc, r.spot) end) end)
     r.gone:SetSize(26, 26)
     r.gone:SetPoint("TOPRIGHT")
-    g.rows[i] = r
+    g.rows[i], r.padRow = r, true
   end
   g.add = tool(g, "Add a group", 100, function()
     if #self.plan.spots + #self.plan.enemies >= Plan.MAX_SPOTS then return self:Status("The map holds " .. Plan.MAX_SPOTS .. " groups and bosses.") end
@@ -367,6 +368,7 @@ function UI:BuildEditor()
   g.moment = tool(g, "Add a moment", 110, addMoment)
   g.moment:SetPoint("TOPLEFT", 124, -104 - GROUPS * 32 - 4)
   for _, part in ipairs({ m, g }) do
+    part.padList = part
     part:EnableMouseWheel(true)
     part:SetScript("OnMouseWheel", safe(function(_, delta)
       self:Commit()

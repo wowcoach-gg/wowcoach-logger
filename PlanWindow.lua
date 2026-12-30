@@ -607,8 +607,11 @@ function UI:ShowMine()
   local mine = self.mine
   local whole = stamp(mine.plan, mine.names)
   local own = mine.plan.text .. table.concat(self:CardLines(mine.plan, mine.names, me()), "\n")
+  self.arriving = not (self.card and self.card:IsShown() and not self.card.unasked)
   local quiet = own == self.readOwn and whole ~= self.readWhole and not (self.card and self.card:IsShown())
-  if not quiet and not self:ShowOwn(mine.plan, mine.names, mine.id) then return end
+  local shown = quiet or self:ShowOwn(mine.plan, mine.names, mine.id)
+  self.arriving = false
+  if not shown then return end
   self.readOwn, self.readWhole = own, whole
   -- Only now does the leader hear that it arrived. Not all at the same moment:
   -- forty answers at once is a lot.
@@ -801,7 +804,7 @@ local function map(parent, width, height, top, bottom, near)
   box(m, PANEL[1], PANEL[2], PANEL[3])
   m.dots, m.lines, m.paths, m.tiles = {}, {}, {}, {}
   m.strokes, m.discs, m.signs, m.notes = {}, {}, {}, {}
-  m.hold, m.draft, m.x1, m.y1, m.scale, m.pins = false, false, false, false, false, false
+  m.hold, m.draft, m.x1, m.y1, m.scale, m.pins, m.pad = false, false, false, false, false, false, false
   -- Lines and markers have a frame of their own: always over the picture.
   local over = CreateFrame("Frame", nil, m)
   over:SetAllPoints(m)
@@ -897,8 +900,12 @@ local function map(parent, width, height, top, bottom, near)
 
   -- Where the mouse is: in yards on the map, then in pixels from its corner.
   function m:Cursor()
-    local size, cx, cy = self:GetEffectiveScale(), GetCursorPosition()
-    local px, py = cx / size - self:GetLeft(), self:GetTop() - cy / size
+    local px, py
+    if self.pad then px, py = self.pad[1], self.pad[2]  -- a controller
+    else
+      local size, cx, cy = self:GetEffectiveScale(), GetCursorPosition()
+      px, py = cx / size - self:GetLeft(), self:GetTop() - cy / size
+    end
     px, py = math.max(4, math.min(width - 4, px)), math.max(4, math.min(height - 4, py))
     return self.x1 + px / self.scale, self.y1 + py / self.scale, px, py
   end
@@ -1155,7 +1162,7 @@ local function map(parent, width, height, top, bottom, near)
             end
           end
           for _, n in ipairs(names) do covers(n[1], n[2], n[3], n[4]) end
-          if lx < 6 or lx + long > width - 6 or ly > -top + 16 or ly - 14 < -height + 4 then bad = bad + 5000 end
+          if lx < 6 or lx + long > width - 6 or ly > -top + 16 or ly - 14 < -height + (near and 28 or 4) then bad = bad + 5000 end
           if not least or bad < least then best, least = { side, lx, ly, lx + long, ly - 14 }, bad end
         end
         -- The card says the boss's name above the map: rather none here than
@@ -1291,6 +1298,7 @@ function UI:Build()
   f.rows, f.from = {}, 0
   f.more = words(side, "GameFontHighlight", GREY, 12)
   f.more:SetPoint("BOTTOMLEFT", 18, 104)
+  side.padList = f
   side:EnableMouseWheel(true)
   side:SetScript("OnMouseWheel", safe(function(_, delta)
     f.from = f.from - delta
@@ -1318,8 +1326,7 @@ function UI:Build()
   local log = ns.WCL
   if log then
     f.logging = button(foot, "Logging settings", 118, false, function()
-      if not log:UsesGamepadUI() then f:Hide() end
-      log:OpenOptions()
+      if not log:ShowSettings() then log:OpenOptions() end
     end)
     f.logging:SetHeight(24)
     f.logging:SetPoint("RIGHT", -18, 0)
@@ -1338,6 +1345,7 @@ function UI:Build()
   f.veil:SetScript("OnClick", safe(function()
     if self.card then self.card:Hide() end
     if self.checkCard then self.checkCard:Hide() end
+    if ns.settingsWindow then ns.settingsWindow:Hide() end
   end))
   f.veil:Hide()
   f:SetScript("OnHide", safe(function()
@@ -1411,6 +1419,7 @@ function UI:BuildPlans(f)
   p.saved = words(p, "GameFontHighlight", GREY, 12)
   p.saved:SetPoint("TOPLEFT", 41, -166)
   p.cards, p.from = {}, 0
+  p.padList = p
   p:EnableMouseWheel(true)
   p:SetScript("OnMouseWheel", safe(function(_, delta)
     p.from = p.from - delta * 3
@@ -1446,6 +1455,7 @@ function UI:ShowPlans(show)
     local card = p.cards[i]
     if not card then
       card = CreateFrame("Button", nil, p)
+      card.padRow = true
       card:SetSize(298, 96)
       card:SetPoint("TOPLEFT", 40 + ((i - 1) % 3) * 311, -190 - math.floor((i - 1) / 3) * 104)
       box(card, PANEL[1], PANEL[2], PANEL[3])
@@ -1706,6 +1716,7 @@ function UI:Refresh()
     local row = f.rows[i]
     if not row then
       row = CreateFrame("Button", nil, f.side)
+      row.padRow = true
       row:SetSize(RIGHT - 1, 47)
       row:SetPoint("TOPLEFT", 1, -72 - (i - 1) * 48)
       row.back = box(row, RAISED[1], RAISED[2], RAISED[3])
@@ -1771,6 +1782,7 @@ function UI:Show()
   self:ShowRecording()
   self:Status(self.held and self:Held() or self.sending and "Sending..." or "")
   if not self.sending and not self:Behind() then self:ShowHave() end
+  if ns.Pad then ns.Pad:Wake() end
   if self.deaf then self:Status("The game didn't let WowCoach use its message channel, so sending won't work. Turn off an addon you don't need and reload.") end
 end
 
@@ -1818,7 +1830,8 @@ function UI:Layer()
       c:SetFrameStrata(main and main:IsShown() and "FULLSCREEN" or "DIALOG")
     end
   end
-  if main then main.veil:SetShown(open) end
+  local settings = ns.settingsWindow
+  if main then main.veil:SetShown(open or settings and settings:IsShown() or false) end
 end
 
 -- check: a card of its own for "/wowcoach plancheck", never the raider's real one.
@@ -1887,7 +1900,10 @@ function UI:ShowCard(plan, names, name, id, check, draft)
     count = count - 1
   until height <= CARD or count < own
   c:SetHeight(height)
+  -- For Pad.lua: a card nobody opened leaves the controller's buttons alone.
+  c.unasked = self.arriving or nil
   c:Show()
+  if ns.Pad then ns.Pad:Wake() end
   if self.main and self.main.people then self.main.people:Hide() end
   self:Layer()
   return lines
@@ -2038,10 +2054,21 @@ function UI:Click()
   if not open then self:Command(self:ClickText() == "your job" and "myjob" or "plan") end
 end
 
+-- The key binding. A card that came by itself is on the screen already: then the
+-- key gives it the controller.
+function UI:Key()
+  local card = self.card
+  if card and card:IsShown() and card.unasked and ns.Pad then
+    card.unasked = nil
+    return ns.Pad:Wake()
+  end
+  self:Click()
+end
+
 function UI:ClickText() return self.mine and not self.mine.over and not mayLead() and "your job" or "raid plan" end
 
 -- For PlanEditor.lua.
-ns.PlanKit = { box = box, edges = edges, words = words, button = button, safe = safe, inFight = inFight, PEN = PEN, SIGN = SIGN, DISC = DISC,
+ns.PlanKit = { window = window, finish = finish, box = box, edges = edges, words = words, button = button, safe = safe, inFight = inFight, PEN = PEN, SIGN = SIGN, DISC = DISC,
   INK = INK, PANEL = PANEL, RAISED = RAISED, EDGE = EDGE, ORANGE = ORANGE, WHITE = WHITE, GREY = GREY, ROLE_COLOR = ROLE_COLOR,
   LEFT = LEFT, RIGHT = RIGHT, MAP = MAP, STEPS = STEPS, HEIGHT = HEIGHT, FOOT = FOOT }
 

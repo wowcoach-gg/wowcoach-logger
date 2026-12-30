@@ -2,4 +2,7 @@
   <Binding name="WOWCOACH_TOGGLE" header="WOWCOACH" category="ADDONS">
     WowCoach_Toggle()
   </Binding>
+  <Binding name="WOWCOACH_PLAN" category="ADDONS">
+    WowCoach_Plan()
+  </Binding>
 </Bindings>

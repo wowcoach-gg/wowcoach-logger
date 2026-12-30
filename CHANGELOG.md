@@ -9,7 +9,9 @@
 - Copy the plan: one line with all your changes and drawings, without anybody's name.
 - A raider's card steps through the moments of the fight. A small map with your place and your jobs can stay on screen during the boss fight. It is off until you switch it on.
 - Somebody who misses part of a plan, joins later or reloads gets it by itself. A fight in the middle of sending only pauses it, and the window says so if the game shows no sign that the plan arrived.
-- The plan window shows whether the combat log is recording, with a button to the logging settings.
+- The plan window shows whether the combat log is recording, with a button to the logging settings. They open in a window of our own, so the button also works with the game's controller interface.
+- Controller support in all WowCoach windows: the D-pad moves, A selects, B goes back, LB and RB step through the fight, Y edits. On the map, hold A and move the stick to draw. Your other buttons and your key bindings stay as they are.
+- New key binding: open the raid plan or your job.
 - Every plan you open is kept, one per boss. Next week it is one click.
 - A group or one person stands elsewhere at one moment? Their card says where to go, with a number on their map. The leader clicks through those moments.
 - Somebody leaves: one seat changes, the window says who takes what, and only the people whose job changed see their card again.

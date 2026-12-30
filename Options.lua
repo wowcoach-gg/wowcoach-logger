@@ -10,9 +10,11 @@ local function label(parent, text, template)
   return fs
 end
 
-function ns.BuildOptions(WCL)
+-- own: a window of ours that gets the same page. Without it, the page goes into
+-- the game's options.
+function ns.BuildOptions(WCL, own)
   if not CreateFrame then return end
-  local outer = CreateFrame("Frame", "WowCoachOptions")
+  local outer = CreateFrame("Frame", own and "WowCoachSettingsPage" or "WowCoachOptions", own)
   outer.name = "WowCoach"
   -- Some Settings builds call these on every panel; they must exist.
   outer.OnCommit = function() end
@@ -21,10 +23,10 @@ function ns.BuildOptions(WCL)
 
   local background = outer:CreateTexture(nil, "BACKGROUND")
   background:SetAllPoints()
-  background:SetColorTexture(0.025, 0.055, 0.085, 0.98)
+  if own then background:SetColorTexture(0.055, 0.058, 0.07, 1) else background:SetColorTexture(0.025, 0.055, 0.085, 0.98) end
   -- Keep the live status and navigation visible even on short windows.
   local panel = outer
-  local scroll = CreateFrame("ScrollFrame", "WowCoachOptionsScroll", outer, "UIPanelScrollFrameTemplate")
+  local scroll = CreateFrame("ScrollFrame", own and "WowCoachSettingsScroll" or "WowCoachOptionsScroll", outer, "UIPanelScrollFrameTemplate")
   scroll:SetPoint("TOPLEFT", 0, -142)
   scroll:SetPoint("BOTTOMRIGHT", -28, 4)
   local content = CreateFrame("Frame", nil, scroll)
@@ -50,8 +52,13 @@ function ns.BuildOptions(WCL)
 
   local function heading(text)
     y = y - 5
-    bar(16, y, 548, 24, 0.05, 0.24, 0.34, 0.52)
-    bar(16, y, 3, 24, 0.12, 0.75, 0.98, 1)
+    if own then
+      bar(16, y, 548, 24, 0.11, 0.115, 0.13, 1)
+      bar(16, y, 3, 24, 1, 0.5, 0, 1)
+    else
+      bar(16, y, 548, 24, 0.05, 0.24, 0.34, 0.52)
+      bar(16, y, 3, 24, 0.12, 0.75, 0.98, 1)
+    end
     y = y - 5
     place(label(panel, text, "GameFontNormal"), 28, 26)
   end
@@ -113,7 +120,7 @@ function ns.BuildOptions(WCL)
   end
 
   -- Title and live status --------------------------------------------------
-  bar(16, y, 548, 90, 0.025, 0.075, 0.12, 0.94)
+  if own then bar(16, y, 548, 90, 0.03, 0.032, 0.04, 1) else bar(16, y, 548, 90, 0.025, 0.075, 0.12, 0.94) end
   bar(16, y - 89, 548, 1, 0.95, 0.69, 0.18, 0.85)
   local logo = panel:CreateTexture(nil, "ARTWORK")
   logo:SetTexture(WCL.LOGO)
@@ -159,7 +166,9 @@ function ns.BuildOptions(WCL)
     y = 0
   end
 
+  local open = 1
   local function selectPage(index)
+    open = index
     for n, page in ipairs(pages) do
       if index == n then
         page:Show()
@@ -368,7 +377,8 @@ function ns.BuildOptions(WCL)
   note("OneForAll: open its bar, then hold Shift + Alt and drag the icon outside.")
   note("You can also check recording at any time with /wowcoach status.")
 
-  function WCL:RefreshOptions()
+  local function refresh()
+    local self = WCL
     if not self.db or not outer:IsShown() then return end
     for _, fn in ipairs(refreshers) do
       local ok, err = pcall(fn)
@@ -381,8 +391,18 @@ function ns.BuildOptions(WCL)
 
   panel:SetHeight(-y + 8)
   selectPage(1)
-  outer:SetScript("OnShow", function() WCL:RefreshOptions() end)
+  outer:SetScript("OnShow", refresh)
+  WCL.optionPages = WCL.optionPages or {}
+  table.insert(WCL.optionPages, refresh)
+  function WCL:RefreshOptions()
+    for _, fn in ipairs(self.optionPages) do fn() end
+  end
 
+  if own then
+    own.padFirst = tabs[1]
+    own.Turn = function(by) if pages[open + by] then selectPage(open + by) end end
+    return outer
+  end
   if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
     local category = Settings.RegisterCanvasLayoutCategory(outer, outer.name)
     Settings.RegisterAddOnCategory(category)
@@ -391,4 +411,31 @@ function ns.BuildOptions(WCL)
     InterfaceOptions_AddCategory(outer)
     WCL.optionsPanel = outer   -- only once it's registered, so /wowcoach can open it
   end
+end
+
+-- The same page in a window of our own, for the controller interface, where the
+-- game's options can't be opened by an addon, and from the plan window. True
+-- when it is open.
+function ns.ShowSettings(WCL)
+  local Kit = ns.PlanKit
+  if not Kit or not Kit.window then return false end
+  local f = ns.settingsWindow
+  if not f then
+    f = Kit.window("WowCoachSettings", 612, 600)
+    f:SetFrameStrata("FULLSCREEN")
+    local page = ns.BuildOptions(WCL, f)
+    page:SetPoint("TOPLEFT", 0, 0)
+    page:SetPoint("BOTTOMRIGHT", 0, 8)
+    page:Show()
+    Kit.finish(f)
+    local function layer() if ns.PlanUI then ns.PlanUI:Layer() end end
+    f:SetScript("OnShow", layer)
+    f:SetScript("OnHide", layer)
+    ns.settingsWindow = f
+  end
+  f:Show()
+  if ns.PlanUI then ns.PlanUI:Layer() end
+  if ns.Pad then ns.Pad:Wake() end
+  WCL:RefreshOptions()
+  return true
 end

@@ -26,7 +26,7 @@ Check **Display** in WowCoach and make sure the minimap icon is enabled. Some ad
 
 ## Choose what gets logged
 
-Type `/wowcoach` or open **Options → AddOns → WowCoach**. With the controller interface, use the Options menu.
+Type `/wowcoach` or open **Options → AddOns → WowCoach**. The raid plan window has a **Logging settings** button too. All WowCoach windows work with a controller: start with the D-pad.
 
 Use **Recording** for the defaults, **Instance Rules** for exceptions, and **Display** for messages, the minimap icon and the on-screen timer.
 

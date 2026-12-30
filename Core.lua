@@ -1268,6 +1268,13 @@ end
 
 -- Options and slash command ----------------------------------------------------
 
+-- The options in a window of our own. True when it is open.
+function WCL:ShowSettings()
+  local ok, open = pcall(ns.ShowSettings or function() end, self)
+  if not ok and geterrorhandler then pcall(geterrorhandler(), open) end
+  return ok and open or false
+end
+
 function WCL:OpenOptions()
   if inCombat() then
     sayAlways("options open after combat.")
@@ -1275,6 +1282,8 @@ function WCL:OpenOptions()
     return
   end
   if self:UsesGamepadUI() then
+    -- Our own window, never the game's: see UsesGamepadUI.
+    if self:ShowSettings() then return end
     sayAlways("with the controller interface on, open the options from the game menu: Options > AddOns > WowCoach. Or type /wowcoach help.")
     return
   end
@@ -1405,6 +1414,10 @@ WowCoach_OnCompartmentLeave = safe(function() if GameTooltip then GameTooltip:Hi
 -- Key binding (Bindings.xml): start or stop recording.
 BINDING_HEADER_WOWCOACH = "WowCoach"
 BINDING_NAME_WOWCOACH_TOGGLE = "Start or stop recording"
+BINDING_NAME_WOWCOACH_PLAN = "Open the raid plan or your job"
+WowCoach_Plan = safe(function()
+  if ns.PlanUI then ns.PlanUI:Key() else WCL:OpenOptions() end
+end)
 WowCoach_Toggle = safe(function()
   if WCL.db then WCL:Slash(WCL:IsLogging() and "stop" or "start") end
 end)
